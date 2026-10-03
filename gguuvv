@@ -1,0 +1,2607 @@
+local repo = 'https://raw.githubusercontent.com/mstudio45/LinoriaLib/main/'
+
+local Library = loadstring(game:HttpGet(repo .. 'Library.lua'))()
+local ThemeManager = loadstring(game:HttpGet(repo .. 'addons/ThemeManager.lua'))()
+local SaveManager = loadstring(game:HttpGet(repo .. 'addons/SaveManager.lua'))()
+
+local Options = Library.Options
+local Toggles = Library.Toggles
+
+Library.ShowToggleFrameInKeybinds = true
+Library.ShowCustomCursor = true
+Library.NotifySide = "Left"
+
+local Window = Library:CreateWindow({
+    Title = 'gguubb.cc',
+    Center = true,
+    AutoShow = true,
+    Resizable = true,
+    TabPadding = 8,
+    MenuFadeTime = 0.2
+})
+
+local Tabs = {
+    Main = Window:AddTab('Main'),
+    Combat = Window:AddTab('Ragebot'),
+    Movement = Window:AddTab('Movement'),
+    Esp = Window:AddTab('Visuals'),
+    Misc = Window:AddTab('Misc'),
+    ['UI Settings'] = Window:AddTab('UI Settings'),
+}
+
+-- 安全检查：只在支持的游戏中运行
+local function IsSupportedGame()
+    local gameId = game.PlaceId
+    local supportedGames = {
+        301549746, -- Criminality
+        2788229376 -- Da Hood
+    }
+    for _, id in pairs(supportedGames) do
+        if gameId == id then
+            return true
+        end
+    end
+    if game:GetService("Players") and game:GetService("ReplicatedStorage") then
+        return true
+    end
+    return false
+end
+
+if not IsSupportedGame() then
+    Library:Notify("This script may not be fully compatible with this game", 5)
+end
+
+-- 基础服务
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer or Players.LocalPlayer
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local Camera = workspace.CurrentCamera
+local originalFOV = Camera.FieldOfView or 70
+
+local OriginalLighting = {
+    FogEnd = Lighting.FogEnd,
+    Brightness = Lighting.Brightness,
+    ClockTime = Lighting.ClockTime,
+    GlobalShadows = Lighting.GlobalShadows,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    Ambient = Lighting.Ambient
+}
+
+-- 新增光照/相机功能设置
+local PlayerSettings = {
+    NoFog = false,
+    FullBright = false,
+    CustomLighting = false,
+    CustomLightingColor = Color3.fromRGB(255, 255, 255),
+    RainbowLighting = false,
+    FreeCam = false,
+    FreeCamSpeed = 1
+}
+
+local FreeCamParams = {
+    Speed = 1,
+    Sensitivity = 1,
+    Active = false,
+    CameraCFrame = nil,
+    Angles = Vector2.new(0, 0),
+    CharacterFrozenCFrame = nil
+}
+
+-- =============================================
+-- Aimbot 系统 (保持不变)
+-- =============================================
+local aimbotSettings = {
+    Enabled = false,
+    TeamCheck = false,
+    FOV = 120,
+    Smoothness = 5,
+    BodyAim = "Head",
+    WallCheck = true,
+    ActivationKey = "MouseButton2",
+    ShowFOV = true,
+    FOVColor = Color3.fromRGB(255, 255, 255),
+}
+
+local fovCircle
+local aimbotState = { currentTarget = nil, isActive = false }
+
+local function isTeammate(player)
+    if not player.Team or not LocalPlayer.Team then return false end
+    return player.Team == LocalPlayer.Team
+end
+
+local function isVisible(camera, part)
+    local origin = camera.CFrame.Position
+    local dir = part.Position - origin
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    local ex = {}
+    if LocalPlayer.Character then table.insert(ex, LocalPlayer.Character) end
+    if part.Parent then table.insert(ex, part.Parent) end
+    rp.FilterDescendantsInstances = ex
+    return Workspace:Raycast(origin, dir, rp) == nil
+end
+
+local function getAimPart(player)
+    if not player.Character then return nil end
+    local ba = aimbotSettings.BodyAim
+    if ba == "Nearest" then
+        local cam = Workspace.CurrentCamera
+        local mousePos = UserInputService:GetMouseLocation()
+        local best, bestD = nil, math.huge
+        for _, p in ipairs(player.Character:GetChildren()) do
+            if p:IsA("BasePart") then
+                local s, v = cam:WorldToViewportPoint(p.Position)
+                if v then
+                    local d = (Vector2.new(s.X, s.Y) - mousePos).Magnitude
+                    if d < bestD then
+                        bestD = d
+                        best = p
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local name = ba
+    if ba == "Torso" then
+        name = player.Character:FindFirstChild("UpperTorso") and "UpperTorso" or "Torso"
+    end
+    return player.Character:FindFirstChild(name)
+end
+
+local function getAimbotTarget(camera, mousePos)
+    local best, bestD = nil, aimbotSettings.FOV
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LocalPlayer then continue end
+        if aimbotSettings.TeamCheck and isTeammate(p) then continue end
+        if not p.Character then continue end
+        local h = p.Character:FindFirstChildOfClass("Humanoid")
+        if not h or h.Health <= 0 then continue end
+        local ap = getAimPart(p)
+        if not ap then continue end
+        local s, v = camera:WorldToViewportPoint(ap.Position)
+        if not v then continue end
+        local d = (Vector2.new(s.X, s.Y) - mousePos).Magnitude
+        if d > bestD then continue end
+        if aimbotSettings.WallCheck and not isVisible(camera, ap) then continue end
+        bestD = d
+        best = p
+    end
+    return best
+end
+
+local function setupAimbot()
+    fovCircle = Drawing.new("Circle")
+    fovCircle.Visible = false
+    fovCircle.Color = Color3.fromRGB(0, 180, 180)
+    fovCircle.Thickness = 1
+    fovCircle.Filled = false
+    fovCircle.NumSides = 64
+    fovCircle.Transparency = 0.8
+
+    local keyMap = {
+        MouseButton1 = Enum.UserInputType.MouseButton1,
+        MouseButton2 = Enum.UserInputType.MouseButton2,
+        MouseButton3 = Enum.UserInputType.MouseButton3,
+        Q = Enum.KeyCode.Q, E = Enum.KeyCode.E, X = Enum.KeyCode.X,
+        C = Enum.KeyCode.C, F = Enum.KeyCode.F, R = Enum.KeyCode.R,
+        T = Enum.KeyCode.T, V = Enum.KeyCode.V, Z = Enum.KeyCode.Z,
+    }
+    local mouseKeys = {MouseButton1=true, MouseButton2=true, MouseButton3=true}
+
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if not aimbotSettings.Enabled then return end
+        local k = aimbotSettings.ActivationKey
+        local m = keyMap[k]
+        if not m then return end
+        if mouseKeys[k] then
+            if input.UserInputType == m then aimbotState.isActive = true end
+        else
+            if input.KeyCode == m then aimbotState.isActive = true end
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if not aimbotSettings.Enabled then return end
+        local k = aimbotSettings.ActivationKey
+        local m = keyMap[k]
+        if not m then return end
+        local released = false
+        if mouseKeys[k] then
+            released = input.UserInputType == m
+        else
+            released = input.KeyCode == m
+        end
+        if released then
+            aimbotState.isActive = false
+            aimbotState.currentTarget = nil
+        end
+    end)
+
+    RunService.RenderStepped:Connect(function()
+        local cam = Workspace.CurrentCamera
+        local mousePos = UserInputService:GetMouseLocation()
+
+        if aimbotSettings.Enabled and aimbotSettings.ShowFOV then
+            fovCircle.Position = mousePos
+            fovCircle.Radius = aimbotSettings.FOV
+            fovCircle.Color = aimbotSettings.FOVColor
+            fovCircle.Visible = true
+        else
+            fovCircle.Visible = false
+        end
+
+        if not aimbotSettings.Enabled or not aimbotState.isActive then return end
+
+        local target = getAimbotTarget(cam, mousePos)
+        if not target then
+            aimbotState.currentTarget = nil
+            return
+        end
+        aimbotState.currentTarget = target
+
+        local aimPart = getAimPart(target)
+        if not aimPart then return end
+
+        local aimPos = aimPart.Position
+        local smooth = math.max(aimbotSettings.Smoothness, 1)
+        local alpha = 1 / smooth
+
+        local sp = cam:WorldToViewportPoint(aimPos)
+        local targetScreen = Vector2.new(sp.X, sp.Y)
+        local diff = targetScreen - mousePos
+        local moveBy = diff * alpha
+        mousemoverel(moveBy.X, moveBy.Y)
+    end)
+end
+
+-- =============================================
+-- 仅保留 Player ForceField 部分（原有）
+-- =============================================
+local playerFFEnabled = false
+local playerFFColor = Color3.new(1, 1, 1)
+
+local function applyPlayerForceField()
+    local character = LocalPlayer.Character
+    if not character then return end
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if playerFFEnabled then
+                part.Material = Enum.Material.ForceField
+                part.Color = playerFFColor
+            end
+        end
+    end
+end
+RunService.Heartbeat:Connect(applyPlayerForceField)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.KeyCode == Enum.KeyCode.KeypadOne and not gameProcessed then
+        Window.ScreenGui.Enabled = not Window.ScreenGui.Enabled
+    end
+end)
+
+-- =============================================
+-- Visuals 标签页 UI（左侧 ESP 相关全部移除，右侧保留原有 Player 和 Alt Features）
+-- =============================================
+local visualsTab = Tabs.Esp
+
+-- 右侧原有 Player 和 Alt Features
+local rightPlayer = visualsTab:AddRightGroupbox('Player')
+rightPlayer:AddToggle('ForceFieldEnabled', {
+    Text = 'ForceField BasePart',
+    Default = false,
+    Callback = function(v) playerFFEnabled = v end
+})
+rightPlayer:AddLabel('Color'):AddColorPicker('ForceFieldColor', {
+    Default = playerFFColor,
+    Callback = function(c) playerFFColor = c end
+})
+
+getgenv().forceFieldColor = Color3.fromRGB(255, 255, 255)
+getgenv().forceFieldToggle = false
+
+rightPlayer:AddToggle('ForceFieldToggle', {
+    Text = 'ForceField ViewModel',
+    Default = false,
+    Tooltip = 'Apply ForceField material to ViewModel arms',
+    Callback = function(value)
+        getgenv().forceFieldToggle = value
+        if value then
+            task.spawn(function()
+                while getgenv().forceFieldToggle do
+                    local camera = workspace.CurrentCamera
+                    if camera then
+                        local viewModel = camera:FindFirstChild("ViewModel")
+                        if viewModel then
+                            for _, child in pairs(viewModel:GetChildren()) do
+                                if child:IsA("BasePart") and (child.Name:find("Arm") or child.Name:find("Hand")) then
+                                    child.Material = Enum.Material.ForceField
+                                    child.Color = getgenv().forceFieldColor
+                                end
+                            end
+                        end
+                    end
+                    task.wait(0.5)
+                end
+            end)
+        end
+    end
+})
+rightPlayer:AddLabel('ForceField Color'):AddColorPicker('ForceFieldColor', {
+    Default = Color3.new(1, 1, 1),
+    Title = 'ForceField Color',
+    Callback = function(Value)
+        getgenv().forceFieldColor = Value
+    end
+})
+
+-- ========== 光照与相机功能，放在 ForceField Color 下方 ==========
+rightPlayer:AddDivider()
+rightPlayer:AddToggle('NoFog', {
+    Text = 'No Fog',
+    Default = false,
+    Tooltip = 'Removes fog from the game',
+    Callback = function(v)
+        PlayerSettings.NoFog = v
+        if v then
+            Lighting.FogEnd = 1000000
+        else
+            Lighting.FogEnd = OriginalLighting.FogEnd
+        end
+    end
+})
+rightPlayer:AddToggle('FullBright', {
+    Text = 'Full Bright',
+    Default = false,
+    Tooltip = 'Makes the game full bright',
+    Callback = function(v)
+        PlayerSettings.FullBright = v
+        if v then
+            Lighting.Brightness = 2
+            Lighting.ClockTime = 14
+            Lighting.FogEnd = 100000
+            Lighting.GlobalShadows = false
+            Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+        else
+            Lighting.Brightness = OriginalLighting.Brightness
+            Lighting.ClockTime = OriginalLighting.ClockTime
+            Lighting.FogEnd = OriginalLighting.FogEnd
+            Lighting.GlobalShadows = OriginalLighting.GlobalShadows
+            Lighting.OutdoorAmbient = OriginalLighting.OutdoorAmbient
+        end
+    end
+})
+rightPlayer:AddToggle('CustomLighting', {
+    Text = 'Custom Lighting',
+    Default = false,
+    Tooltip = 'Enables custom lighting colors',
+    Callback = function(v)
+        PlayerSettings.CustomLighting = v
+        if not v then
+            Lighting.Ambient = OriginalLighting.Ambient
+            Lighting.OutdoorAmbient = OriginalLighting.OutdoorAmbient
+        end
+    end
+}):AddColorPicker('LightingColor', {
+    Default = Color3.fromRGB(255, 255, 255),
+    Title = 'Lighting Color',
+    Callback = function(Value)
+        PlayerSettings.CustomLightingColor = Value
+    end
+})
+rightPlayer:AddToggle('RainbowLighting', {
+    Text = 'Rainbow Lighting',
+    Default = false,
+    Tooltip = 'Makes the lighting rainbow colored',
+    Callback = function(v)
+        PlayerSettings.RainbowLighting = v
+    end
+})
+rightPlayer:AddToggle('FreeCam', {
+    Text = 'Free Cam',
+    Default = false,
+    Tooltip = 'Allows you to move the camera freely',
+    Callback = function(v)
+        PlayerSettings.FreeCam = v
+        FreeCamParams.Active = v
+        if v then
+            if Camera.CameraSubject then
+                FreeCamParams.CameraCFrame = Camera.CFrame
+            end
+            if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                FreeCamParams.CharacterFrozenCFrame = LocalPlayer.Character.HumanoidRootPart.CFrame
+            end
+        else
+            Camera.CameraSubject = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid")
+            FreeCamParams.CharacterFrozenCFrame = nil
+        end
+    end
+})
+
+local rightAlt = visualsTab:AddRightGroupbox('Alt Features')
+rightAlt:AddToggle('TPkillToggle', {
+    Text = 'TPkill',
+    Default = false,
+    Tooltip = 'Teleport to nearby players',
+    Callback = function(value)
+        if getgenv().tpKillLoop then
+            getgenv().tpKillLoop:Disconnect()
+            getgenv().tpKillLoop = nil
+        end
+        if value then
+            getgenv().tpKillLoop = RunService.RenderStepped:Connect(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if not hrp then return end
+                for _, player in pairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer and player.Character then
+                        local target = player.Character:FindFirstChild("HumanoidRootPart")
+                        if target and (hrp.Position - target.Position).Magnitude <= 23 then
+                            hrp.CFrame = target.CFrame + Vector3.new(0, 2, 0)
+                            break
+                        end
+                    end
+                end
+            end)
+        end
+    end
+})
+
+getgenv().FOVChangerEnabled = false
+getgenv().DesiredFOV = originalFOV
+
+RunService.RenderStepped:Connect(function()
+    -- FOV Changer
+    if getgenv().FOVChangerEnabled and Camera then
+        Camera.FieldOfView = getgenv().DesiredFOV
+    elseif Camera then
+        Camera.FieldOfView = originalFOV
+    end
+
+    -- 光照处理
+    if PlayerSettings.RainbowLighting then
+        local hue = tick() % 5 / 5
+        local color = Color3.fromHSV(hue, 1, 1)
+        Lighting.Ambient = color
+        Lighting.OutdoorAmbient = color
+    elseif PlayerSettings.CustomLighting then
+        Lighting.Ambient = PlayerSettings.CustomLightingColor
+        Lighting.OutdoorAmbient = PlayerSettings.CustomLightingColor
+    else
+        Lighting.Ambient = OriginalLighting.Ambient
+        Lighting.OutdoorAmbient = OriginalLighting.OutdoorAmbient
+    end
+
+    -- Free Cam 处理
+    if PlayerSettings.FreeCam and FreeCamParams.Active then
+        local camCFrame = FreeCamParams.CameraCFrame
+        if not camCFrame then
+            camCFrame = Camera.CFrame
+            FreeCamParams.CameraCFrame = camCFrame
+        end
+        if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+            local mouseDelta = UserInputService:GetMouseDelta()
+            FreeCamParams.Angles = FreeCamParams.Angles - mouseDelta * (FreeCamParams.Sensitivity * 0.005)
+        end
+        local pitch = math.clamp(FreeCamParams.Angles.Y, -math.rad(89), math.rad(89))
+        local yaw = FreeCamParams.Angles.X
+        local rotation = CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+        local moveVector = Vector3.new()
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVector = moveVector + Vector3.new(0, 0, -1) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVector = moveVector + Vector3.new(0, 0, 1) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVector = moveVector + Vector3.new(-1, 0, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVector = moveVector + Vector3.new(1, 0, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.E) then moveVector = moveVector + Vector3.new(0, 1, 0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Q) then moveVector = moveVector + Vector3.new(0, -1, 0) end
+        moveVector = rotation * moveVector
+        camCFrame = camCFrame + moveVector * PlayerSettings.FreeCamSpeed
+        FreeCamParams.CameraCFrame = camCFrame
+        Camera.CFrame = camCFrame
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+            LocalPlayer.Character.HumanoidRootPart.Velocity = Vector3.new(0,0,0)
+            LocalPlayer.Character.HumanoidRootPart.RotVelocity = Vector3.new(0,0,0)
+            if FreeCamParams.CharacterFrozenCFrame then
+                LocalPlayer.Character.HumanoidRootPart.CFrame = FreeCamParams.CharacterFrozenCFrame
+            end
+        end
+    end
+end)
+
+rightAlt:AddToggle('FOVChangerToggle', {
+    Text = 'FOV Changer',
+    Default = false,
+    Tooltip = 'Toggle custom Field of View',
+    Callback = function(enabled)
+        getgenv().FOVChangerEnabled = enabled
+    end
+})
+rightAlt:AddSlider('FOVSlider', {
+    Text = 'FOV Value',
+    Default = 90,
+    Min = 30,
+    Max = 120,
+    Rounding = 1,
+    Tooltip = 'Adjust the camera FOV',
+    Callback = function(val)
+        getgenv().DesiredFOV = val
+        if getgenv().FOVChangerEnabled then
+            Camera.FieldOfView = val
+        end
+    end
+})
+rightAlt:AddButton({
+    Text = 'Remove Camshake',
+    Func = function()
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in pairs(char:GetDescendants()) do
+                if part.Name:find("Shake") or part.Name:find("Cam") then
+                    part:Destroy()
+                end
+            end
+            Library:Notify("Camera shake removed if present")
+        end
+    end,
+    Tooltip = 'Remove camera shake effects',
+})
+rightAlt:AddButton({
+    Text = 'Hide Head',
+    Func = function()
+        local char = LocalPlayer.Character
+        if char then
+            local head = char:FindFirstChild("Head")
+            if head then
+                head.Transparency = 1
+                for _, decal in pairs(head:GetChildren()) do
+                    if decal:IsA("Decal") then
+                        decal.Transparency = 1
+                    end
+                end
+            end
+            Library:Notify("Head hidden")
+        end
+    end,
+    Tooltip = 'Hide your character\'s head',
+})
+
+-- =============================================
+-- Main 标签页 (左侧原有 Combat / Aimbot Options，右侧已全部移除)
+-- =============================================
+local MainLeft = Tabs.Main:AddLeftGroupbox('Combat')
+MainLeft:AddToggle('AimbotEnabled', {
+    Text = 'Enabled',
+    Default = false,
+    Callback = function(v) aimbotSettings.Enabled = v end
+})
+MainLeft:AddSlider('AimbotFOV', {
+    Text = 'FOV',
+    Default = 120,
+    Min = 10,
+    Max = 500,
+    Rounding = 0,
+    Suffix = 'px',
+    Callback = function(v) aimbotSettings.FOV = v end
+})
+MainLeft:AddToggle('ShowFOVCircle', {
+    Text = 'Show FOV Circle',
+    Default = true,
+    Callback = function(v) aimbotSettings.ShowFOV = v end
+})
+MainLeft:AddSlider('Smoothness', {
+    Text = 'Smoothness',
+    Default = 5,
+    Min = 1,
+    Max = 50,
+    Rounding = 0,
+    Callback = function(v) aimbotSettings.Smoothness = v end
+})
+MainLeft:AddDropdown('ActivationKey', {
+    Text = 'Activation Key',
+    Values = {'MouseButton1','MouseButton2','MouseButton3','Q','E','X','C','F','R','T','V','Z'},
+    Default = 'MouseButton2',
+    Callback = function(v) aimbotSettings.ActivationKey = v end
+})
+MainLeft:AddLabel('FOV Color'):AddColorPicker('FOVColor', {
+    Default = Color3.new(1, 1, 1),
+    Callback = function(c) aimbotSettings.FOVColor = c end
+})
+
+local MainLeftOpt = Tabs.Main:AddLeftGroupbox('Aimbot Options')
+MainLeftOpt:AddDropdown('BodyAim', {
+    Text = 'Body Aim',
+    Values = {'Head','Torso','HumanoidRootPart','Nearest'},
+    Default = 'Head',
+    Callback = function(v) aimbotSettings.BodyAim = v end
+})
+MainLeftOpt:AddToggle('WallCheck', {
+    Text = 'Wall Check',
+    Default = true,
+    Callback = function(v) aimbotSettings.WallCheck = v end
+})
+MainLeftOpt:AddToggle('TeamCheckAim', {
+    Text = 'Team Check',
+    Default = false,
+    Callback = function(v) aimbotSettings.TeamCheck = v end
+})
+
+-- =============================================
+-- Movement 标签页
+-- =============================================
+local MovementGroup = Tabs.Movement:AddLeftGroupbox('Player Features')
+
+local staminaLoop
+local StaminaTbl = {}
+local function UpdateStaminaTables()
+    table.clear(StaminaTbl)
+    for _, v in pairs(getgc(true)) do
+        if type(v) == "table" and rawget(v, "S") then
+            table.insert(StaminaTbl, v)
+        end
+    end
+end
+local function SetupInfiniteStamina()
+    UpdateStaminaTables()
+    if staminaLoop then staminaLoop:Disconnect() end
+    staminaLoop = RunService.RenderStepped:Connect(function()
+        if Toggles.InfiniteStaminaToggle.Value then
+            for _, tbl in pairs(StaminaTbl) do
+                tbl.S = 100
+            end
+        end
+    end)
+end
+if LocalPlayer.Character then
+    LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(1)
+        if Toggles.InfiniteStaminaToggle and Toggles.InfiniteStaminaToggle.Value then
+            SetupInfiniteStamina()
+        end
+    end)
+end
+
+local DesiredSpeed = 35
+local OriginalWalkspeed = 16
+local _Humanoid
+local function ApplyWalkSpeed()
+    if not LocalPlayer.Character then return end
+    local humanoid = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        _Humanoid = humanoid
+        humanoid.WalkSpeed = DesiredSpeed
+    end
+end
+local function RemoveWalkSpeed()
+    if _Humanoid then _Humanoid.WalkSpeed = OriginalWalkspeed end
+end
+local WalkSpeedConnection
+local function SetupWalkSpeed()
+    if WalkSpeedConnection then WalkSpeedConnection:Disconnect() end
+    WalkSpeedConnection = RunService.Heartbeat:Connect(function()
+        if LocalPlayer.Character and getgenv().WalkSpeedToggle then
+            ApplyWalkSpeed()
+        end
+    end)
+end
+getgenv().WalkSpeedToggle = false
+
+local spinEnabled = false
+local spinSpeed = 100
+local spinLoop
+local function spinCharacter()
+    if not LocalPlayer.Character then return end
+    local root = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if root then
+        root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(spinSpeed), 0)
+    end
+end
+local function startSpin()
+    if spinLoop then spinLoop:Disconnect() end
+    spinLoop = RunService.RenderStepped:Connect(function()
+        if spinEnabled and LocalPlayer.Character then spinCharacter() end
+    end)
+end
+local function stopSpin()
+    if spinLoop then spinLoop:Disconnect() spinLoop = nil end
+end
+if LocalPlayer.Character then
+    LocalPlayer.CharacterAdded:Connect(function()
+        if spinEnabled then startSpin() end
+    end)
+end
+
+MovementGroup:AddToggle('InfiniteStaminaToggle', {
+    Text = 'Infinite Stamina',
+    Default = false,
+    Tooltip = 'Prevents stamina from decreasing.',
+    Callback = function(Value)
+        if Value then
+            SetupInfiniteStamina()
+        elseif staminaLoop then
+            staminaLoop:Disconnect()
+            staminaLoop = nil
+        end
+    end
+})
+MovementGroup:AddToggle('WalkSpeedToggle', {
+    Text = 'Walk Speed',
+    Default = false,
+    Callback = function(enabled)
+        getgenv().WalkSpeedToggle = enabled
+        if enabled then
+            SetupWalkSpeed()
+            ApplyWalkSpeed()
+        else
+            RemoveWalkSpeed()
+        end
+    end,
+    Tooltip = 'Toggle Walk Speed Bypass',
+})
+MovementGroup:AddSlider('WalkSpeedSlider', {
+    Text = 'Walk Speed Value',
+    Default = 35,
+    Min = 0,
+    Max = 100,
+    Rounding = 1,
+    Callback = function(val)
+        DesiredSpeed = val
+        if getgenv().WalkSpeedToggle then ApplyWalkSpeed() end
+    end,
+    Tooltip = 'Adjust your walk speed',
+})
+MovementGroup:AddToggle('SpinbotToggle', {
+    Text = 'Enable Spinbot',
+    Default = false,
+    Tooltip = 'Toggle spinbot on/off',
+    Callback = function(value)
+        spinEnabled = value
+        if value then startSpin() else stopSpin() end
+    end
+})
+MovementGroup:AddSlider('SpinbotSpeed', {
+    Text = 'Spinbot Speed',
+    Default = spinSpeed,
+    Min = 0,
+    Max = 500,
+    Rounding = 1,
+    Tooltip = 'Adjust the spin speed',
+    Callback = function(value)
+        spinSpeed = math.max(value, 0)
+    end
+})
+
+-- =============================================
+-- Misc 标签页（已添加 Select Players / Spectate Player / Teleport to Player / Teleport）
+-- =============================================
+local MiscLeft = Tabs.Misc:AddLeftGroupbox('Misc Features')
+
+local noclipEnabled = false
+local noclipConnection
+MiscLeft:AddToggle('NoClipToggle', {
+    Text = 'NoClip',
+    Default = false,
+    Tooltip = 'Walk through walls',
+    Callback = function(enabled)
+        noclipEnabled = enabled
+        if noclipConnection then noclipConnection:Disconnect() noclipConnection = nil end
+        if enabled then
+            noclipConnection = RunService.Stepped:Connect(function()
+                if LocalPlayer.Character then
+                    for _, part in pairs(LocalPlayer.Character:GetDescendants()) do
+                        if part:IsA("BasePart") then part.CanCollide = false end
+                    end
+                end
+            end)
+        end
+    end
+})
+
+local autoRespawnEnabled = false
+local autoRespawnConnection
+MiscLeft:AddToggle('AutoRespawnToggle', {
+    Text = 'Auto Respawn',
+    Default = false,
+    Tooltip = 'Automatically respawn when dead',
+    Callback = function(enabled)
+        autoRespawnEnabled = enabled
+        if autoRespawnConnection then autoRespawnConnection:Disconnect() autoRespawnConnection = nil end
+        if enabled then
+            autoRespawnConnection = RunService.Heartbeat:Connect(function()
+                local char = LocalPlayer.Character
+                if char then
+                    local humanoid = char:FindFirstChildOfClass("Humanoid")
+                    if humanoid and humanoid.Health <= 0 then
+                        LocalPlayer:LoadCharacter()
+                    end
+                end
+            end)
+        end
+    end
+})
+
+-- ====== 玩家相关功能 ======
+local function updateMiscPlayerLists()
+    local newList = {}
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            table.insert(newList, player.Name)
+        end
+    end
+    if Options.select_player then
+        Options.select_player:SetValues(newList)
+    end
+    if Options.tp_player then
+        Options.tp_player:SetValues(newList)
+    end
+end
+
+-- 初始填充
+local initialPlayerList = {}
+for _, player in pairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        table.insert(initialPlayerList, player.Name)
+    end
+end
+
+Players.PlayerAdded:Connect(updateMiscPlayerLists)
+Players.PlayerRemoving:Connect(updateMiscPlayerLists)
+
+-- Select Players 下拉框 (用于 Spectate)
+MiscLeft:AddDropdown("select_player", {
+    Text = "Select Players",
+    Values = initialPlayerList,
+    Multi = false,
+    Default = initialPlayerList[1] or "",
+    Tooltip = "Select a player to spectate"
+})
+
+-- Spectate Player 开关
+MiscLeft:AddToggle("spectate_player", {
+    Text = "Spectate Player",
+    Default = false,
+    Tooltip = "Spectates the selected player",
+    Callback = function(v)
+        if v then
+            local targetName = Options.select_player.Value
+            local target = Players:FindFirstChild(targetName)
+            if target and target.Character then
+                workspace.CurrentCamera.CameraSubject = target.Character:FindFirstChild("Humanoid")
+            end
+        else
+            if LocalPlayer.Character then
+                workspace.CurrentCamera.CameraSubject = LocalPlayer.Character:FindFirstChild("Humanoid")
+            end
+        end
+    end
+})
+
+-- Teleport to Player 下拉框
+MiscLeft:AddDropdown("tp_player", {
+    Text = "Teleport to Player",
+    Values = initialPlayerList,
+    Multi = false,
+    Default = initialPlayerList[1] or "",
+    Tooltip = "Select a player to teleport to"
+})
+
+-- Teleport 按钮
+MiscLeft:AddButton({
+    Text = "Teleport",
+    Func = function()
+        local targetName = Options.tp_player.Value
+        local target = Players:FindFirstChild(targetName)
+        if target and target.Character and target.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+            LocalPlayer.Character.HumanoidRootPart.CFrame = target.Character.HumanoidRootPart.CFrame + Vector3.new(0, 3, 0)
+            Library:Notify("Teleported to " .. targetName)
+        else
+            Library:Notify("Failed to teleport")
+        end
+    end,
+    Tooltip = "Teleports you to the selected player"
+})
+
+-- 新增的 Refresh Player List 按钮
+MiscLeft:AddButton({
+    Text = 'Refresh Player List',
+    Func = function()
+        updateMiscPlayerLists()
+    end,
+    Tooltip = 'Refresh the player list'
+})
+
+-- =============================================
+-- UI Settings
+-- =============================================
+local MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('Menu')
+MenuGroup:AddButton('Unload', function() Library:Unload() end)
+MenuGroup:AddLabel('Menu bind'):AddKeyPicker('MenuKeybind', {
+    Default = 'RightShift',
+    NoUI = true,
+    Text = 'Menu keybind'
+})
+Library.ToggleKeybind = Options.MenuKeybind
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+ThemeManager:SetFolder('UndetectedWare')
+SaveManager:SetFolder('UndetectedWare')
+SaveManager:BuildConfigSection(Tabs['UI Settings'])
+ThemeManager:ApplyToTab(Tabs['UI Settings'])
+
+setupAimbot()
+Library:Notify("UndetectedWare Loaded Successfully", 5)
+
+,,,,,,,,,,
+
+getgenv().hvh = {
+    Main = {
+        Type = "FOV",
+        TargetAim = false,
+        Part = "Head",
+        Keybinds = "C",
+        Predictions = 0;
+        Resolver = false;
+        RemoveFireRate = false;
+        View = false;
+        Aimbot = false;
+        AimbotPred = 0.12;
+        AimbotParts = "HumanoidRootPart";
+        Smoothness = 1;
+        AimbotKeybind = "C";
+        LookAt = false;
+        Aug = true;
+    };
+
+    Visuals = {
+        Circle = false;
+        CircleColor = Color3.fromRGB(255, 255, 255);
+        Tracer = false;
+        TracerColor = Color3.fromRGB(255, 255, 255);
+    };
+
+    HitDetections = {
+        Info = false;
+    };
+
+    CustomSounds = {
+        Method = "Damage"; -- Damage, Ammo
+        Enabled = false;
+        Type = "Neverlose";
+        Volume = 100;
+    };
+
+    World = {};
+
+    HitChams = {
+        Method = "BasePart"; --// Clone
+        Enabled = false;
+        Rainbow = false;
+        Duration = 5;
+        Color = Color3.fromRGB(111, 111, 111);
+    };
+
+    Desyncs = {};
+
+    Player = {
+        Enabled = false;
+        CFrameMethod = "Flight"; -- Flight, Speed
+        CFrameSpeed = 1;
+        Keybind = "V";
+        
+        ForceField = false;
+        ForceFieldColor = Color3.fromRGB(255,255,255)
+    };
+
+    Esp = {
+        Enabled = false;
+        ShowBox = false;
+        ShowName = false;
+        ShowHealth = false;
+        ShowArmor = false;
+        ShowDistance = false;
+        ShowTool = false;
+        SelfEsp = false;
+    };
+
+    Checks = {
+        AntiStomp = false;
+        AntiStompKeybind = "Z";
+        AntiStompDelay = 2
+
+    };
+};
+
+if (not LPH_OBFUSCATED) then
+    LPH_NO_VIRTUALIZE = function(...) return (...) end;
+    LPH_JIT_MAX = function(...) return (...) end;
+    LPH_JIT_ULTRA = function(...) return (...) end;
+end
+
+setfpscap(25000)
+
+
+local HeartbeatConn
+
+local PreSimulationConn
+
+local PostSimulationConn
+
+local cloneref = getgenv().cloneref or function(...) return ... end
+
+local Game = cloneref(Game)
+
+local Players = Game:GetService("Players");
+
+local Camera = Game:GetService("Workspace").CurrentCamera;
+
+local UserInputService = Game:GetService("UserInputService");
+
+local LocalPlayer = Players.LocalPlayer;
+
+local LocalCharacter = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait();
+
+local LocalHumanoid = LocalCharacter:FindFirstChildOfClass("Humanoid") or LocalCharacter:WaitForChild("Humanoid", 1e9);
+
+local LocalRootPart = LocalHumanoid and LocalHumanoid.RootPart or LocalCharacter:WaitForChild("HumanoidRootPart", 1e9);
+
+local Mouse = LocalPlayer:GetMouse();
+
+local r_s = Game:GetService("RunService");
+
+local Workspace = Game:GetService("Workspace")
+
+local renderStepped = r_s.RenderStepped;
+
+local vector3 = Vector3;
+
+local vector2 = Vector2;
+
+LocalPlayer.CharacterAdded:Connect(function(Character)
+    LocalCharacter = Character
+    LocalHumanoid = LocalCharacter:FindFirstChildOfClass("Humanoid") or LocalCharacter:WaitForChild("Humanoid", 1e9)
+    LocalRootPart = LocalHumanoid and LocalHumanoid.RootPart or LocalCharacter:WaitForChild("HumanoidRootPart", 1e9)
+end)
+
+Utility = {
+    Aimbot = nil;
+    Target = nil;
+    func = {};
+    connect = {};
+    draw = {};
+    connections={};
+    prevammo = {};
+    prevhealth = {};
+    MaxDistances = {};
+    SpeedKeybindhandling = false;
+    AntiStomp = false;
+    firing = false;
+};
+
+
+local blunt = Drawing.new("Circle")
+blunt.Radius = 500
+blunt.Transparency = 1
+blunt.Thickness = 0.2
+blunt.Visible =true
+blunt.Color = Color3.new(1.000000, 1.000000, 1.000000)
+blunt.ZIndex = 999999
+blunt.Filled = false
+
+Utility.func.ForceField = function()
+    if not LocalCharacter or not LocalHumanoid or not LocalRootPart then return end
+    for i, v in pairs(LocalCharacter:GetDescendants()) do
+        if v:IsA("BasePart") then
+            if getgenv().hvh.Player.ForceField then
+                v.Material = Enum.Material.ForceField
+                v.Color = getgenv().hvh.Player.ForceFieldColor
+            else
+                v.Material = Enum.Material.SmoothPlastic
+                v.Color = getgenv().hvh.Player.ForceFieldColor
+            end
+        end
+    end
+end
+
+
+
+Utility.activation = function(tool)
+    tool:Activate()
+end
+
+UserInputService.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        local tool = LocalCharacter:FindFirstChildWhichIsA("Tool") 
+        if getgenv().hvh.Main.Aug and tool and not Utility.firing then
+            Utility.firing = true
+
+            while Utility.firing do
+                Utility.activation(tool)
+                task.wait(0)
+            end
+        end
+    end
+end)
+
+
+UserInputService.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then
+        Utility.firing = false
+    end
+end)
+
+
+Utility.func.AntiStomp = function()
+    if not LocalCharacter or not LocalHumanoid or not LocalRootPart then return end
+    if getgenv().hvh.Checks.AntiStomp and Utility.AntiStomp then
+        for _, retard in pairs(LocalCharacter:GetDescendants()) do
+            if retard:IsA("BasePart") then
+                task.delay(getgenv().hvh.Checks.AntiStompDelay, function()
+                    retard:Destroy()
+                end)
+            end
+        end
+    end
+end
+
+
+
+
+
+Utility.func.Movement = function()
+    if not LocalCharacter and not LocalHumanoid and not LocalRootPart then return end
+    if getgenv().hvh.Player.Enabled and Utility.SpeedKeybindhandling then
+        if getgenv().hvh.Player.CFrameMethod == "Speed" then
+            LocalRootPart.CFrame = LocalRootPart.CFrame + (LocalHumanoid.MoveDirection * getgenv().hvh.Player.CFrameSpeed)
+        elseif getgenv().hvh.Player.CFrameMethod == "Flight" then
+            local direction = vector3.new(0,0,0)
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+                direction = direction + Camera.CFrame.LookVector
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+                direction = direction - Camera.CFrame.LookVector
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+                direction = direction - Camera.CFrame.RightVector
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+                direction = direction + Camera.CFrame.RightVector
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+                direction = direction + vector3.new(0, 1, 0)
+            end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+                direction = direction + vector3.new(0, -1, 0)
+            end
+
+            LocalRootPart.CFrame = LocalRootPart.CFrame + (direction * getgenv().hvh.Player.CFrameSpeed)
+            LocalRootPart.Velocity = direction * getgenv().hvh.Player.CFrameSpeed
+        end
+    end
+end
+
+
+UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+    if gameProcessedEvent then return end
+
+    if input.KeyCode == Enum.KeyCode[getgenv().hvh.Player.Keybind] then
+        Utility.SpeedKeybindhandling = not Utility.SpeedKeybindhandling
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+    if gameProcessedEvent then return end
+
+    if input.KeyCode == Enum.KeyCode[getgenv().hvh.Checks.AntiStompKeybind] then
+        Utility.AntiStomp = not Utility.AntiStomp
+    end
+end)
+
+
+
+
+Utility.func.get_closest = LPH_NO_VIRTUALIZE(function()
+    local Target
+    local Closest = math.huge
+    for _, Player in pairs(Players:GetPlayers()) do
+        if Player ~= LocalPlayer and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") then
+            local PartPos, OnScreen = Camera:WorldToViewportPoint(Player.Character.HumanoidRootPart.Position)
+            local MouseLocation = UserInputService:GetMouseLocation()
+            local Magnitude = (Vector2.new(PartPos.X, PartPos.Y) - MouseLocation).Magnitude
+            if Magnitude < Closest and Magnitude <= blunt.Radius and OnScreen then
+                Target = Player
+                Closest = Magnitude
+            end
+        end
+    end
+    return Target
+end)
+
+Utility.func.Future = function()
+    local Target
+
+    if getgenv().hvh.Main.Type == "FOV" then
+        Target = Utility.func.get_closest()
+    elseif getgenv().hvh.Main.Type == "Target" then
+        Target = Utility.Target
+    end
+
+    if getgenv().hvh.Main.TargetAim and Target and Target.Character then
+        local character = Target.Character
+        local bodyEffects = character:FindFirstChild("BodyEffects")
+        local KOd = bodyEffects and bodyEffects:FindFirstChild("K.O") and bodyEffects["K.O"].Value
+        local humanoid = character:FindFirstChild("Humanoid")
+        
+        if humanoid then
+            local Part = tostring(getgenv().hvh.Main.Part)
+            local TargetPart = Target.Character:FindFirstChild(Part)
+            local Prediction = tonumber(getgenv().hvh.Main.Predictions)
+
+            if Part and TargetPart and TargetPart.Position and TargetPart.Velocity and Prediction then
+                return TargetPart.Position + TargetPart.Velocity * Prediction
+            end
+        end
+    end
+end
+
+
+
+
+do
+    Utility.func.ViewTarget = function()
+        if getgenv().hvh.Main.View and Utility.Target and Utility.Target.Character then
+            Camera.CameraSubject = Utility.Target.Character.Humanoid
+        else
+            Camera.CameraSubject = LocalPlayer.Character.Humanoid
+        end
+    end
+
+    Utility.func.lookat = function()
+        local Target
+
+        if getgenv().hvh.Main.Type == "FOV" then
+            Target = Utility.func.get_closest()
+        elseif getgenv().hvh.Main.Type == "Target" then
+            Target = Utility.Target
+        end
+
+        if Target and Target.Character then
+            if getgenv().hvh.Main.LookAt then
+                LocalRootPart.CFrame = CFrame.new(
+                    LocalRootPart.CFrame.Position,
+                    Vector3.new(
+                        Target.Character.HumanoidRootPart.Position.X,
+                        LocalRootPart.CFrame.Position.Y,
+                        Target.Character.HumanoidRootPart.Position.Z
+                    )
+                )
+                LocalHumanoid.AutoRotate = false
+            else
+                LocalRootPart.CFrame = LocalRootPart.CFrame
+                LocalHumanoid.AutoRotate = true
+            end
+        end
+    end
+end
+
+
+
+
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return; end;
+   local keybind = getgenv().hvh.Main.AimbotKeybind
+   if getgenv().hvh.Main.Aimbot and Enum.KeyCode[keybind] and input.KeyCode == Enum.KeyCode[keybind] then
+        if Utility.Aimbot then
+            Utility.Aimbot = nil;
+        else
+            local Target = Utility.func.get_closest();
+            if Target then
+                Utility.Aimbot = Target;
+            end;
+        end;
+    end;
+end);
+
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return; end;
+    local keybind = getgenv().hvh.Main.Keybinds
+    if Enum.KeyCode[keybind] and input.KeyCode == Enum.KeyCode[keybind] then
+        if Utility.Target then
+            Utility.Target = nil;
+        else
+            local Target = Utility.func.get_closest();
+            if Target then
+                Utility.Target = Target;
+            end;
+        end;
+    end;
+end);
+
+
+Utility.draw.c = Drawing.new("Circle");
+Utility.draw.c.Thickness = 2;
+Utility.draw.c.NumSides = 100000;
+Utility.draw.c.Radius = 50;
+Utility.draw.c.Filled = false;
+Utility.draw.c.Color = Color3.fromRGB(1,1,1);
+Utility.draw.c.Visible = false;
+
+Utility.draw.t = Drawing.new("Line");
+Utility.draw.t.Thickness = 2;
+Utility.draw.t.Color = Color3.fromRGB(1,1,1);
+Utility.draw.t.Visible = false;
+Utility.draw.t.Transparency = 1
+
+
+
+Utility.func.AimBotFormula = function()
+    if Utility.Aimbot and Utility.Aimbot.Character then
+        local a = getgenv().hvh.Main.AimbotParts
+        local mainparts = Utility.Aimbot.Character:FindFirstChild(a)
+
+        if getgenv().hvh.Main.Aimbot and mainparts then
+            local endpoint = mainparts.Position + mainparts.Velocity * getgenv().hvh.Main.AimbotPred
+
+            local stuff = CFrame.new(Camera.CFrame.Position, endpoint)
+            Camera.CFrame = Camera.CFrame:Lerp(stuff, getgenv().hvh.Main.Smoothness, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut) 
+        end
+    end
+end
+
+Utility.func.lerp = function(v1, v2, alpha)
+    return v1 + (v2 - v1) * alpha;
+end;
+
+
+if game.PlaceId == 9825515356 then
+    r_s.PostSimulation:Connect(function()
+        local playerGui = game:GetService("Players").LocalPlayer.PlayerGui
+        local framework = playerGui:WaitForChild("Framework", math.huge)
+        
+        if framework then
+            local env = getsenv(framework)
+            if env and env._G then
+                local BIGNIGGER = Utility.func.Future()
+                if BIGNIGGER then
+                    env._G.MOUSE_POSITION = BIGNIGGER
+                end
+            end
+        end
+    end)
+end
+
+
+if game.PlaceId ~= 9825515356 and not string.find(identifyexecutor(), "Solara") and not string.find(identifyexecutor(), "Wave") and not string.find(identifyexecutor(), "Xeno") and not string.find(identifyexecutor(), "Synapse Z") then
+    local grm = getrawmetatable(game)
+    local MousePosChanger2 = nil
+    setreadonly(grm, false)
+    MousePosChanger2 = grm.__index
+    grm.__index = function(self, Index)
+        if not checkcaller() and self == Mouse then
+            if Index == "Hit" then
+                local EndPoint = Utility.func.Future()
+                if EndPoint then
+                    return CFrame.new(EndPoint)
+                end
+            elseif Index == "Target" and game.PlaceId == 2788229376 then
+                local EndPoint = Utility.func.Future()
+                if EndPoint then
+                    return CFrame.new(EndPoint)
+                end
+            end
+        end
+        return MousePosChanger2(self, Index)
+    end
+end
+
+
+
+
+local hitsounds = {
+    ["RIFK7"] = "rbxassetid://9102080552",
+    ["Bubble"] = "rbxassetid://9102092728",
+    ["Minecraft"] = "rbxassetid://5869422451",
+    ["Cod"] = "rbxassetid://160432334",
+    ["Bameware"] = "rbxassetid://6565367558",
+    ["Neverlose"] = "rbxassetid://6565370984",
+    ["Gamesense"] = "rbxassetid://4817809188",
+    ["Rust"] = "rbxassetid://6565371338",
+    ["UWU"] = "rbxassetid://8323804973",
+    ["Bat"] = "rbxassetid://4529474217",
+    ["Lazer"] = "rbxassetid://1624609598"
+}
+
+Utility.func.Sounds = function()
+    local soundId = hitsounds[getgenv().hvh.CustomSounds.Type]
+    if soundId then
+        local sound = Instance.new("Sound")
+        sound.SoundId = soundId
+        sound.Volume = getgenv().hvh.CustomSounds.Volume
+        sound.Parent = Workspace
+        sound:Play()
+        sound.Ended:Connect(function()
+            sound:Destroy()
+        end)
+    end
+end
+
+Utility.func.TrackPlayersAmmo = function()
+    local Player = game.Players.LocalPlayer
+    
+    local Guns = Player.Character and Player.Character:FindFirstChildWhichIsA("Tool")
+    if Guns and Guns:FindFirstChild("Ammo") then
+        Utility.prevammo[Guns.Name] = Utility.prevammo[Guns.Name] or Guns.Ammo.Value
+
+        local newammo = Guns.Ammo.Value
+        local prevammo = Utility.prevammo[Guns.Name]
+
+        if newammo < prevammo then
+            if getgenv().hvh.CustomSounds.Enabled and getgenv().hvh.CustomSounds.Method == "Ammo" then
+                Utility.func.Sounds()
+            end
+
+            Utility.prevammo[Guns.Name] = newammo
+        end
+    end
+end
+
+
+function Utility:GAYFLAG()
+local tick = tick()
+return Color3.fromHSV((tick % 1), 1, 1)
+end
+
+function Utility:Hitchams(Player)
+    for _, Index in pairs(Player.Character:GetChildren()) do
+        if Index.Name ~= "HumanoidRootPart" and Index:IsA("BasePart") then
+            local Part = Instance.new("Part")
+            Part.Name = Index.Name .. "Grah"
+            Part.Parent = Workspace
+            Part.Material = Enum.Material.Neon
+            Part.Transparency = 0
+            Part.Anchored = true
+            Part.Size = Index.Size
+            Part.CFrame = Index.CFrame
+            Part.CanCollide = false
+            
+            if getgenv().hvh.HitChams.Enabled then
+                if getgenv().hvh.HitChams.Rainbow then
+                    Part.Color = Utility:GAYFLAG()
+                else
+                    Part.Color = getgenv().hvh.HitChams.Color
+                end
+            end
+            
+            task.delay(getgenv().hvh.HitChams.Duration, function()
+                Part:Destroy()
+            end)
+        end
+    end
+end
+
+function Utility:Clone(player)
+    player.Character.Archivable = true
+    local latest_character = player.Character:Clone()
+    latest_character.Parent = Workspace
+    player.Character.Archivable = false
+
+    for _, Parts in pairs(latest_character:GetChildren()) do
+        if Parts:IsA("MeshPart") then
+            Parts.Anchored = true
+            Parts.CanCollide = false
+            Parts.Transparency = 0
+            Parts.Material = Enum.Material.Neon
+
+            if getgenv().hvh.HitChams.Rainbow then
+                Parts.Color = Utility:GAYFLAG()
+            else
+                Parts.Color = getgenv().hvh.HitChams.Color
+            end
+        else
+            if Parts.Name ~= "HumanoidRootPart" then
+                Parts:Destroy()
+            end
+        end
+
+        if Parts.Name == "Head" then
+            local faces = Parts:FindFirstChild("face")
+            if faces then
+                faces:Destroy()
+            end
+        end
+    end
+
+    task.delay(getgenv().hvh.HitChams.Duration, function()
+        if latest_character and latest_character.Parent then
+            latest_character:Destroy()
+        end
+    end)
+end
+
+
+Utility.autostomp = function()
+Game:GetService("ReplicatedStorage").MainEvent:FireServer("Stomp")
+end
+
+local HitText = Drawing.new("Text")
+HitText.Visible = false
+HitText.Center = true
+HitText.Outline = true
+HitText.Size = 20
+HitText.Color = Color3.new(1, 1, 1)
+HitText.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y - 230)
+HitText.Font = 1
+
+Utility.func.TrackPlayerHealth = LPH_NO_VIRTUALIZE(function()
+    local Target = nil
+
+    if getgenv().hvh.Main.Type == "FOV" then
+        Target = Utility.func.get_closest()
+    elseif getgenv().hvh.Main.Type == "Target" then
+        Target = Utility.Target
+    end
+
+    if Target and Target.Character then
+        local humanoid = Target.Character:FindFirstChild("Humanoid")
+        local distance = (Target.Character.HumanoidRootPart.Position - game.Players.LocalPlayer.Character.HumanoidRootPart.Position).Magnitude
+
+        if humanoid and distance <= 150 then
+            local currentHealth = humanoid.Health
+
+            if not Utility.prevhealth[Target.Name] then
+                Utility.prevhealth[Target.Name] = currentHealth
+            end
+
+            local prevHealth = Utility.prevhealth[Target.Name]
+
+            if currentHealth < prevHealth then
+                if getgenv().hvh.HitChams.Enabled then
+                    if getgenv().hvh.HitChams.Method == "Clone" then
+                        Utility:Clone(Target)
+                    elseif getgenv().hvh.HitChams.Method == "BasePart" then
+                        Utility:Hitchams(Target)
+                    end
+                end
+
+                if getgenv().hvh.CustomSounds.Enabled and getgenv().hvh.CustomSounds.Method == "Damage" then
+                    Utility.func.Sounds()
+                end
+
+                if getgenv().hvh.HitDetections.Info then
+                    local dmg = prevHealth - currentHealth
+                    HitText.Text = "[Index] (Hit Detected) > " .. tostring(dmg)
+                    HitText.Transparency = 1
+                    HitText.Visible = true
+
+                    task.spawn(function()
+                        wait(0.5)
+                        for i = 1, 10 do
+                            HitText.Transparency = HitText.Transparency - 0.1
+                            wait(0.05)
+                        end
+                        HitText.Visible = false
+                    end)
+                end
+            end
+
+            Utility.prevhealth[Target.Name] = currentHealth
+        end
+    end
+end)
+
+
+Utility.autoreload = function()
+    if LocalCharacter and LocalRootPart and LocalHumanoid then
+        local tool = LocalCharacter:FindFirstChildWhichIsA("Tool")
+        if tool then
+            local ammo = tool:FindFirstChild("Ammo")
+            if ammo and ammo:IsA("IntValue") and ammo.Value <= 0 then
+                Game:GetService("ReplicatedStorage").MainEvent:FireServer("Reload", tool)
+            end
+        end
+    end
+end
+
+Utility.func.RemoveFireRate = LPH_NO_VIRTUALIZE(function()
+    if game.PlaceId == 2788229376 and getgenv().hvh.Main.RemoveFireRate and LocalCharacter and LocalCharacter:FindFirstChildOfClass("Tool") and LocalCharacter:FindFirstChildOfClass("Tool"):FindFirstChild("GunScript") then
+        for _, v in ipairs(getconnections(LocalCharacter:FindFirstChildOfClass("Tool").Activated)) do
+            if v.Function and type(v.Function) == "function" then
+                local funcinfo = debug.getinfo(v.Function)
+                if funcinfo then
+                    for i = 1, funcinfo.nups do
+                        local c, n = debug.getupvalue(v.Function, i)
+                        if type(c) == "number" then
+                            debug.setupvalue(v.Function, i, 0)
+                        end
+                    end
+                end
+            end
+        end
+    elseif getgenv().hvh.Main.RemoveFireRate and game.PlaceId == 9825515356 and LocalCharacter and LocalHumanoid and LocalRootPart then
+        local Gun = LocalCharacter:FindFirstChildOfClass("Tool")
+        if Gun and Gun:FindFirstChild("GunData") then
+            local Module = require(Gun:FindFirstChild("GunData"))
+            Module["slowdown_time"] = 0
+            Module["cooldown"] = 0
+        end
+    end
+end)
+
+local cache = {}
+local Esp = {
+    BoxOutlineColor = Color3.new(0, 0, 0),
+    BoxColor = Color3.new(1, 1, 1),
+    HealthOutlineColor = Color3.new(0, 0, 0),
+    HealthHighColor = Color3.new(0, 1, 0),
+    ArmorOutlineColor = Color3.new(0, 0, 0),
+    ArmorColor = Color3.new(0, 0, 1),
+    CharSize = Vector2.new(4, 6),
+}
+
+Utility.func.create = function(class, properties)
+    local drawing = Drawing.new(class)
+    for property, value in pairs(properties) do
+        drawing[property] = value
+    end
+    return drawing
+end
+
+Utility.func.createEsp = LPH_NO_VIRTUALIZE(function(player)
+    local esp = {
+        boxOutline = Utility.func.create("Square", {Color = Esp.BoxOutlineColor, Thickness = 3, Filled = false}),
+        box = Utility.func.create("Square", {Color = Esp.BoxColor, Thickness = 1, Filled = false}),
+        healthOutline = Utility.func.create("Square", {Thickness = 1, Color = Esp.HealthOutlineColor, Filled = true}),
+        health = Utility.func.create("Square", {Thickness = 1, Color = Esp.HealthHighColor, Filled = true}),
+        armorOutline = Utility.func.create("Square", {Thickness = 1, Color = Esp.ArmorOutlineColor, Filled = true}),
+        armor = Utility.func.create("Square", {Thickness = 1, Color = Esp.ArmorColor, Filled = true}),
+        healthText = Utility.func.create("Text", {Color = Color3.new(0, 1, 0), Size = 12, Center = true, Font = 3}),
+        armorText = Utility.func.create("Text", {Color = Color3.new(0, 0, 1), Size = 12, Center = true, Font = 3}),
+        nameText = Utility.func.create("Text", {Color = Color3.new(1, 1, 1), Size = 12, Center = true, Font = 3}),
+        distanceText = Utility.func.create("Text", {Color = Color3.new(1, 1, 1), Size = 12, Center = true, Font = 3}),
+        toolText = Utility.func.create("Text", {Color = Color3.new(1, 1, 1), Size = 12, Center = true, Font = 3})
+    }
+    cache[player] = esp
+end)
+
+Utility.func.removeEsp = function(player)
+    local esp = cache[player]
+    if not esp then return end
+    for _, drawing in pairs(esp) do
+        drawing:Remove()
+    end
+    cache[player] = nil
+end
+
+Utility.func.updateEsp = LPH_NO_VIRTUALIZE(function()
+    for player, esp in pairs(cache) do
+        local character = player.Character
+        if character then
+            local rootPart = character:FindFirstChild("HumanoidRootPart")
+            local head = character:FindFirstChild("Head")
+            local humanoid = character:FindFirstChild("Humanoid")
+            local bodyEffects = character:FindFirstChild("BodyEffects")
+            local armor = bodyEffects and bodyEffects:FindFirstChild("Armor")
+            local backpack = player:FindFirstChildOfClass("Backpack")
+            local tool = character:FindFirstChildWhichIsA('Tool')
+
+            if rootPart and head and humanoid and getgenv().hvh.Esp.Enabled then
+                local position, onScreen = Camera:WorldToViewportPoint(rootPart.Position)
+                if onScreen then
+                    local hrp2D = Camera:WorldToViewportPoint(rootPart.Position)
+                    local charSize = (Camera:WorldToViewportPoint(rootPart.Position - Vector3.new(0, 1, 0)).Y - Camera:WorldToViewportPoint(rootPart.Position + Vector3.new(0, 3, 0)).Y) / 2
+                    local boxSize = Vector2.new(math.floor(charSize * 2.2), math.floor(charSize * 3.5)) 
+                    local boxPosition = Vector2.new(math.floor(hrp2D.X - charSize * 2.2 / 2), math.floor(hrp2D.Y - charSize * 3.5 / 2))
+
+                    if getgenv().hvh.Esp.ShowBox then
+                        esp.boxOutline.Size = boxSize
+                        esp.boxOutline.Position = boxPosition
+                        esp.boxOutline.Visible = true
+
+                        esp.box.Size = boxSize
+                        esp.box.Position = boxPosition
+                        esp.box.Visible = true
+                    else
+                        esp.box.Visible = false
+                        esp.boxOutline.Visible = false
+                    end
+
+                    if getgenv().hvh.Esp.ShowHealth then
+                        local healthPercentage = humanoid.Health / humanoid.MaxHealth
+                        local healthBarHeight = boxSize.Y * healthPercentage
+                        local healthBarPosition = Vector2.new(boxPosition.X - 4, boxPosition.Y + boxSize.Y - healthBarHeight)
+
+                        esp.healthOutline.Size = Vector2.new(4, boxSize.Y)
+                        esp.healthOutline.Position = Vector2.new(boxPosition.X - 4, boxPosition.Y)
+                        esp.healthOutline.Visible = true
+
+                        esp.health.Size = Vector2.new(2, healthBarHeight)
+                        esp.health.Position = healthBarPosition
+                        esp.health.Visible = true
+
+                        esp.healthText.Visible = true
+                        esp.healthText.Outline = true
+                        esp.healthText.Position = Vector2.new(boxPosition.X - 30, boxPosition.Y - 5)
+                        esp.healthText.Text = math.floor(humanoid.Health)
+                    else
+                        esp.healthOutline.Visible = false
+                        esp.health.Visible = false
+                        esp.healthText.Visible = false
+                    end
+
+                    if getgenv().hvh.Esp.ShowArmor and armor then
+                        local armorPercentage = armor.Value / 130
+                        local armorBarHeight = boxSize.Y * armorPercentage
+                        local armorBarPosition = Vector2.new(boxPosition.X - 10, boxPosition.Y + boxSize.Y - armorBarHeight)
+
+                        esp.armorOutline.Size = Vector2.new(4, boxSize.Y)
+                        esp.armorOutline.Position = Vector2.new(boxPosition.X - 10, boxPosition.Y)
+                        esp.armorOutline.Visible = true
+
+                        esp.armor.Size = Vector2.new(2, armorBarHeight)
+                        esp.armor.Position = armorBarPosition
+                        esp.armor.Visible = true
+
+                        esp.armorText.Visible = true
+                        esp.armorText.Outline = true
+                        esp.armorText.Text = math.floor(armor.Value)
+                        esp.armorText.Position = Vector2.new(boxPosition.X - 30, boxPosition.Y + 5)
+                    else
+                        esp.armorOutline.Visible = false
+                        esp.armor.Visible = false
+                        esp.armorText.Visible = false
+                    end
+
+                    if getgenv().hvh.Esp.ShowName then
+                        esp.nameText.Visible = true
+                        esp.nameText.Position = Vector2.new(boxPosition.X + boxSize.X / 2, boxPosition.Y - 15)
+                        esp.nameText.Text = player.DisplayName
+                        esp.nameText.Outline = true
+                    else
+                        esp.nameText.Visible = false
+                    end
+
+                    if getgenv().hvh.Esp.ShowDistance then
+                        local distance = math.floor((LocalRootPart.Position - rootPart.Position).Magnitude)
+                        esp.distanceText.Visible = true
+                        esp.distanceText.Position = Vector2.new(boxPosition.X + boxSize.X / 2, boxPosition.Y + boxSize.Y + 1)
+                        esp.distanceText.Text = "[ " .. distance .. " M ]"
+                        esp.distanceText.Outline = true
+                    else
+                        esp.distanceText.Visible = false
+                    end
+
+                    if getgenv().hvh.Esp.ShowTool then
+                        esp.toolText.Visible = true
+                        esp.toolText.Position = Vector2.new(boxPosition.X + boxSize.X / 2, boxPosition.Y + boxSize.Y + 10)
+                        esp.toolText.Text = tool and tool.Name or "none"
+                        esp.toolText.Outline = true
+                    else
+                        esp.toolText.Visible = false
+                    end
+                else
+                    for _, drawing in pairs(esp) do
+                        drawing.Visible = false
+                    end
+                end
+            else
+                for _, drawing in pairs(esp) do
+                    drawing.Visible = false
+                end
+            end
+        else
+            for _, drawing in pairs(esp) do
+                drawing.Visible = false
+            end
+        end
+    end
+end)
+
+
+for _, player in ipairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        Utility.func.createEsp(player)
+    end
+end
+
+
+Players.PlayerAdded:Connect(function(player)
+    if player ~= LocalPlayer then
+        Utility.func.createEsp(player)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    Utility.func.removeEsp(player)
+end)
+
+local tvis = true
+local cvis = true
+VisualsRendering = LPH_NO_VIRTUALIZE(function()
+    blunt.Position = UserInputService:GetMouseLocation()
+    
+    local Target
+
+    if getgenv().hvh.Main.Type == "FOV" then
+        Target = Utility.func.get_closest()
+    elseif getgenv().hvh.Main.Type == "Target" then
+        Target = Utility.Target
+    end
+
+    if Target and Target.Character then
+        local endpoint = Utility.func.Future(Target) 
+        if endpoint then
+            local pos, onscreen = Camera:WorldToViewportPoint(endpoint)
+            local MousePos = UserInputService:GetMouseLocation()
+
+            Utility.draw.c.Position = Utility.func.lerp(Utility.draw.c.Position, Vector2.new(pos.X, pos.Y), 0.3)
+            Utility.draw.c.Visible = cvis
+
+            Utility.draw.t.From = Utility.func.lerp(Utility.draw.t.From, MousePos, 0.3)
+            Utility.draw.t.To = Utility.func.lerp(Utility.draw.t.To, Vector2.new(pos.X, pos.Y), 0.3)
+            Utility.draw.t.Visible = tvis
+        else
+            Utility.draw.c.Visible = false
+            Utility.draw.t.Visible = false
+        end
+    else
+        Utility.draw.c.Visible = false
+        Utility.draw.t.Visible = false
+    end
+end)
+
+
+HeartbeatConn = r_s.Heartbeat:Connect(LPH_NO_VIRTUALIZE(function()
+    Utility.func.ViewTarget()
+    Utility.func.Movement()
+    Utility.func.lookat()
+    Utility.func.ForceField()
+    Utility.func.AntiStomp()
+    Utility.func.AimBotFormula()
+    Utility.func.RemoveFireRate()
+    Utility.autoreload()
+end))
+
+PreSimulationConn = r_s.PreSimulation:Connect(LPH_NO_VIRTUALIZE(function()
+    Utility.func.TrackPlayersAmmo()
+    Utility.func.TrackPlayerHealth()
+    Utility.autostomp()
+end))
+
+PostSimulationConn = r_s.PostSimulation:Connect(function()
+    Utility.func.updateEsp()
+    VisualsRendering()
+end)
+
+-- New example script written by wally
+-- You can suggest changes with a pull request or something
+
+local repo = 'https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/'
+
+local Library = loadstring(game:HttpGet(repo .. 'Library.lua'))()
+local ThemeManager = loadstring(game:HttpGet(repo .. 'addons/ThemeManager.lua'))()
+local SaveManager = loadstring(game:HttpGet(repo .. 'addons/SaveManager.lua'))()
+
+local Window = Library:CreateWindow({
+    Title = '                            Index                             #RR  ', 
+    TitleAlign = Enum.TextXAlignment.Center, 
+    Center = true,
+    AutoShow = true,
+    TabPadding = 8,
+    MenuFadeTime = 0.1
+})
+
+-- CALLBACK NOTE:
+-- Passing in callback functions via the initial element parameters (i.e. Callback = function(Value)...) works
+-- HOWEVER, using Toggles/Options.INDEX:OnChanged(function(Value) ... ) is the RECOMMENDED way to do this.
+-- I strongly recommend decoupling UI code from logic code. i.e. Create your UI elements FIRST, and THEN setup :OnChanged functions later.
+
+-- You do not have to set your tabs & groups up this way, just a prefrence.
+local Tabs = {
+    -- Creates a new tab titled Main
+    Main = Window:AddTab('Main'),
+    Visual = Window:AddTab('Visuals'),
+    Players = Window:AddTab('Players'),
+    ['UI Settings'] = Window:AddTab('UI Settings'),
+}
+
+
+local Left = Tabs.Main:AddLeftGroupbox('Silent')
+local Exploit = Tabs.Main:AddLeftGroupbox('Exploit')
+local Right = Tabs.Main:AddRightGroupbox('Aimbot')
+local Esp = Tabs.Visual:AddLeftGroupbox('Esp')
+local hd = Tabs.Visual:AddLeftGroupbox('Hit Detection')
+local Indicator = Tabs.Visual:AddRightGroupbox('Indicator')
+local chec = Tabs.Players:AddLeftGroupbox('Checks')
+local plr = Tabs.Players:AddLeftGroupbox('player')
+
+plr:AddToggle('MyToggle', {
+    Text = 'Speed',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Player.Enabled = Value
+    end
+})
+plr:AddInput('MyTextbox', {
+    Default = 'Keybind',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'Speed Stomp keybind',
+    Tooltip = 'Current Keybind atm', -- Information shown when you hover over the textbox
+
+    Placeholder = 'Keybind', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Player.Keybind = Value
+    end
+})
+plr:AddDropdown('Type', {
+    Values = { 'Flight', 'Speed'},
+    Default = 1, 
+    Multi = false, 
+
+    Text = 'speed method',
+    Tooltip = 'This is a tooltip', 
+
+    Callback = function(Value)
+        getgenv().hvh.Player.CFrameMethod = Value
+    end
+})
+plr:AddSlider('MySlider', {
+    Text = 'Speed Values',
+    Default = 0,
+    Min = 0,
+    Max = 10,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        getgenv().hvh.Player.CFrameSpeed = Value
+    end
+})
+plr:AddToggle('MyToggle', {
+    Text = 'ForceField BasePart',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Player.ForceField = Value
+    end
+})
+
+plr:AddLabel('Color'):AddColorPicker('ColorPicker', {
+    Default = Color3.new(1, 1, 1), -- Bright green
+    Title = 'Some color', -- Optional. Allows you to have a custom color picker title (when you open it)
+    Transparency = 0, -- Optional. Enables transparency changing for this color picker (leave as nil to disable)
+
+    Callback = function(Value)
+       getgenv().hvh.Player.ForceFieldColor = Value
+    end
+})
+chec:AddToggle('MyToggle', {
+    Text = 'Anti Stomp',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Checks.AntiStomp = Value
+    end
+})
+chec:AddInput('MyTextbox', {
+    Default = 'Keybind',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'Anti Stomp keybind',
+    Tooltip = 'Current Keybind atm', -- Information shown when you hover over the textbox
+
+    Placeholder = 'Keybind', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Checks.AntiStompKeybind = Value
+    end
+})
+chec:AddSlider('MySlider', {
+    Text = 'Anti Stomp Duration',
+    Default = 0,
+    Min = 0,
+    Max = 100,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        getgenv().hvh.Checks.AntiStompDelay = Value
+    end
+})
+hd:AddToggle('MyToggle', {
+    Text = 'Indicators',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.HitDetections.Info = Value
+    end
+})
+
+hd:AddToggle('MyToggle', {
+    Text = 'CustomSounds',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.CustomSounds.Enabled = Value
+    end
+})
+
+hd:AddSlider('MySlider', {
+    Text = 'Sounds Volume',
+    Default = 0,
+    Min = 0,
+    Max = 100,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        getgenv().hvh.CustomSounds.Volume = Value
+    end
+})
+
+hd:AddDropdown('Type', {
+     Values = { 
+        'RIFK7', 'Bubble', 'Minecraft', 'Cod', 'Bameware', 'Neverlose', 
+        'Gamesense', 'Rust', 'UWU', 'Bat', 'Lazer' 
+    },
+    Default = 1, 
+    Multi = false, 
+
+    Text = 'Sounds Name',
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.CustomSounds.Type = Value
+    end
+})
+
+hd:AddToggle('MyToggle', {
+    Text = 'Hit Chams',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.HitChams.Enabled = Value
+    end
+})
+hd:AddToggle('MyToggle', {
+    Text = 'Rainbow Color',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.HitChams.Rainbow = Value
+    end
+})
+hd:AddDropdown('Type', {
+    Values = { 'BasePart', 'Clone'},
+    Default = 1, 
+    Multi = false, 
+
+    Text = 'hithchams method',
+    Tooltip = 'This is a tooltip', 
+
+    Callback = function(Value)
+        getgenv().hvh.HitChams.Method = Value
+    end
+})
+hd:AddSlider('MySlider', {
+    Text = 'HitChams Duration',
+    Default = 0,
+    Min = 0,
+    Max = 10,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        getgenv().hvh.HitChams.Duration = Value
+    end
+})
+hd:AddLabel('Color'):AddColorPicker('ColorPicker', {
+    Default = Color3.new(1, 1, 1), -- Bright green
+    Title = 'Some color', -- Optional. Allows you to have a custom color picker title (when you open it)
+    Transparency = 0, -- Optional. Enables transparency changing for this color picker (leave as nil to disable)
+
+    Callback = function(Value)
+       getgenv().hvh.HitChams.Color = Value
+    end
+})
+Left:AddDropdown('Type', {
+    Values = { 'Target', 'FOV'},
+    Default = 2, 
+    Multi = false, 
+
+    Text = 'silent aim type',
+    Tooltip = 'This is a tooltip', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.Type = Value
+    end
+})
+Left:AddDropdown('Parts', {
+    Values = { 
+        "Head", "HumanoidRootPart", "UpperTorso", "LowerTorso"
+    },
+    Default = 1, 
+    Multi = false, 
+
+    Text = 'BodyParts',
+    Tooltip = 'This is a tooltip', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.Part = Value
+    end
+})
+Right:AddToggle('MyToggle', {
+    Text = 'AimBot',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.Aimbot = Value
+    end
+})
+
+Indicator:AddToggle('MyToggle', {
+    Text = 'ShowTracer',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        tvis = Value
+    end
+})
+Indicator:AddSlider('MySlider', {
+    Text = 'Tracer Thickness',
+    Default = 0,
+    Min = 0,
+    Max = 5,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        Utility.draw.t.Thickness = Value
+    end
+})
+
+Indicator:AddSlider('MySlider', {
+    Text = 'Tracer Transparency',
+    Default = 0,
+    Min = 0,
+    Max = 5,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        Utility.draw.t.Transparency = Value
+    end
+})
+Indicator:AddLabel('Color'):AddColorPicker('ColorPicker', {
+    Default = Color3.new(1, 1, 1), -- Bright green
+    Title = 'Some color', -- Optional. Allows you to have a custom color picker title (when you open it)
+    Transparency = 0, -- Optional. Enables transparency changing for this color picker (leave as nil to disable)
+
+    Callback = function(Value)
+       Utility.draw.t.Color = Value
+    end
+})
+Indicator:AddToggle('MyToggle', {
+    Text = 'Show Circle',
+    Default = false, 
+    Tooltip = '',
+
+    Callback = function(Value)
+        cvis= Value
+    end
+})
+Indicator:AddSlider('MySlider', {
+    Text = 'Circle radius',
+    Default = 0,
+    Min = 0,
+    Max = 50,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        Utility.draw.c.Radius = Value
+    end
+})
+
+Indicator:AddSlider('MySlider', {
+    Text = 'Circle Thickness',
+    Default = 0,
+    Min = 0,
+    Max = 5,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+         Utility.draw.c.Thickness = Value
+    end
+})
+
+Indicator:AddSlider('MySlider', {
+    Text = 'Circle Transparency',
+    Default = 0,
+    Min = 0,
+    Max = 5,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+         Utility.draw.c.Transparency = Value
+    end
+})
+Indicator:AddLabel('Color'):AddColorPicker('ColorPicker', {
+    Default = Color3.new(1, 1, 1), -- Bright green
+    Title = 'Some color', -- Optional. Allows you to have a custom color picker title (when you open it)
+    Transparency = 0, -- Optional. Enables transparency changing for this color picker (leave as nil to disable)
+
+    Callback = function(Value)
+       Utility.draw.c.Color = Value
+    end
+})
+
+Right:AddDropdown('Parts', {
+    Values = { 
+        "Head", "HumanoidRootPart", "UpperTorso", "LowerTorso"
+    },
+    Default = 1, 
+    Multi = false, 
+
+    Text = 'BodyParts',
+    Tooltip = 'This is a tooltip', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.AimbotParts = Value
+    end
+})
+Right:AddInput('MyTextbox', {
+    Default = 'Keybind',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'silent aim keybind',
+    Tooltip = 'Current Keybind atm', -- Information shown when you hover over the textbox
+
+    Placeholder = 'Keybind', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Main.AimbotKeybind = Value
+    end
+})
+Right:AddInput('MyTextbox', {
+    Default = 'Predictions',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'Pred',
+    Tooltip = 'PREDICTIONS', -- Information shown when you hover over the textbox
+
+    Placeholder = 'pred', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Main.AimbotPred = Value
+    end
+})
+Right:AddInput('MyTextbox', {
+    Default = 'Smoothness',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'smoothing',
+    Tooltip = 'Smoothness', -- Information shown when you hover over the textbox
+
+    Placeholder = 'smooth', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Main.Smoothness = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Esp',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.Enabled = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Box',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowBox = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Name',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowName = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Health',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowHealth = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Armor',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowArmor = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Distance',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowDistance = Value
+    end
+})
+Esp:AddToggle('MyToggle', {
+    Text = 'Show Name',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Esp.ShowTool = Value
+    end
+})
+
+
+Left:AddToggle('MyToggle', {
+    Text = 'Silent aim',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.TargetAim = Value
+    end
+})
+
+Left:AddInput('MyTextbox', {
+    Default = 'Keybind',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'silent aim keybind',
+    Tooltip = 'Current Keybind atm', -- Information shown when you hover over the textbox
+
+    Placeholder = 'Keybind', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Main.Keybinds = Value
+    end
+})
+Left:AddInput('MyTextbox', {
+    Default = 'Predidctions',
+    Numeric = false, -- true / false, only allows numbers
+    Finished = false, -- true / false, only calls callback when you press enter
+
+    Text = 'Prediction',
+    Tooltip = '', -- Information shown when you hover over the textbox
+
+    Placeholder = 'Pred', -- placeholder text when the box is empty
+    
+    Callback = function(Value)
+        getgenv().hvh.Main.Predictions = Value
+    end
+})
+Left:AddToggle('MyToggle', {
+    Text = 'Show Fov ',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        blunt.Visible = Value
+    end
+})
+Left:AddToggle('MyToggle', {
+    Text = 'Filled Fov ',
+    Default = false, 
+    Tooltip = '', 
+
+    Callback = function(Value)
+        blunt.Filled = Value
+    end
+})
+Left:AddSlider('MySlider', {
+    Text = 'Radius',
+    Default = 0,
+    Min = 0,
+    Max = 1000,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        blunt.Radius = Value
+    end
+})
+
+Left:AddSlider('MySlider', {
+    Text = 'Thickness',
+    Default = 0,
+    Min = 0,
+    Max = 5,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+        blunt.Thickness = Value
+    end
+})
+
+Left:AddSlider('MySlider', {
+    Text = 'Transparency',
+    Default = 0,
+    Min = 0.1,
+    Max = 1,
+    Rounding = 1,
+    Compact = false,
+
+    Callback = function(Value)
+     blunt.Transparency = Value
+    end
+})
+Left:AddLabel('Color'):AddColorPicker('ColorPicker', {
+    Default = Color3.new(1, 1, 1), -- Bright green
+    Title = 'Some color', -- Optional. Allows you to have a custom color picker title (when you open it)
+    Transparency = 0, -- Optional. Enables transparency changing for this color picker (leave as nil to disable)
+
+    Callback = function(Value)
+       blunt.Color = Value
+    end
+})
+
+
+
+
+
+
+
+
+
+Exploit:AddToggle('Type shit', {
+    Text = 'Remove Fire Rate',
+    Default = false, 
+    Tooltip = 'CC', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.RemoveFireRate = Value
+    end
+})
+
+Exploit:AddToggle('Type shit', {
+    Text = 'Spectate Target',
+    Default = false, 
+    Tooltip = 'CC', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.View= Value
+    end
+})
+
+Exploit:AddToggle('Type shit', {
+    Text = 'Look At Target',
+    Default = false, 
+    Tooltip = 'CC', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.LookAt= Value
+    end
+})
+
+Exploit:AddToggle('Type shit', {
+    Text = 'Aug rapid fire',
+    Default = false, 
+    Tooltip = 'May Lagged u', 
+
+    Callback = function(Value)
+        getgenv().hvh.Main.Aug= Value
+    end
+})
+Library:SetWatermarkVisibility(true)
+
+
+local FrameTimer = tick()
+local FrameCounter = 0
+local FPS = 60
+
+local gameName = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name
+local localPlayerName = game.Players.LocalPlayer.DisplayName
+
+local WatermarkConnection = game:GetService('RunService').RenderStepped:Connect(function()
+    FrameCounter += 1
+
+    if (tick() - FrameTimer) >= 1 then
+        FPS = FrameCounter
+        FrameTimer = tick()
+        FrameCounter = 0
+    end
+
+    Library:SetWatermark(('Game: %s | Player: %s | #RR | ver:Gui | Index | NettSpend Listener| %s fps | %s ms'):format(
+        gameName,
+        localPlayerName,
+        math.floor(FPS),
+        math.floor(game:GetService('Stats').Network.ServerStatsItem['Data Ping']:GetValue())
+    ))
+end)
+
+
+Library.KeybindFrame.Visible = false; -- todo: add a function for this
+
+Library:OnUnload(function()
+    WatermarkConnection:Disconnect()
+
+    print('Unloaded!')
+    Library.Unloaded = true
+end)
+
+-- UI Settings
+local MenuGroup = Tabs['UI Settings']:AddLeftGroupbox('Menu')
+
+-- I set NoUI so it does not show up in the keybinds menu
+MenuGroup:AddButton('Unload', function() Library:Unload() end)
+MenuGroup:AddLabel('Menu bind'):AddKeyPicker('MenuKeybind', { Default = 'End', NoUI = true, Text = 'Menu keybind' })
+
+Library.ToggleKeybind = Options.MenuKeybind -- Allows you to have a custom keybind for the menu
+
+-- Addons:
+-- SaveManager (Allows you to have a configuration system)
+-- ThemeManager (Allows you to have a menu theme system)
+
+-- Hand the library over to our managers
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+
+-- Ignore keys that are used by ThemeManager.
+-- (we dont want configs to save themes, do we?)
+SaveManager:IgnoreThemeSettings()
+
+-- Adds our MenuKeybind to the ignore list
+-- (do you want each config to have a different menu key? probably not.)
+SaveManager:SetIgnoreIndexes({ 'MenuKeybind' })
+
+-- use case for doing it this way:
+-- a script hub could have themes in a global folder
+-- and game configs in a separate folder per game
+ThemeManager:SetFolder('MyScriptHub')
+SaveManager:SetFolder('MyScriptHub/specific-game')
+
+SaveManager:BuildConfigSection(Tabs['UI Settings'])
+
+
+ThemeManager:ApplyToTab(Tabs['UI Settings'])
+
+
+SaveManager:LoadAutoloadConfig()
