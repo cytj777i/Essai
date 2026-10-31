@@ -5040,3 +5040,4 @@ end
 
 
 -- 67
+return Library, Notifications, themes
