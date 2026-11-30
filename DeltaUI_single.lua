@@ -38456,8 +38456,19 @@ local function isDeltaUIFolder(c)
     end
     return false
 end
+-- 实例内任意深度是否含悬浮球框：孤儿悬浮球可能挂在 ScreenGui（protectGui 挪出容器后的残留），
+-- 不一定是 Folder 容器，所以按"内容"扫不能限定类型
+local function hasDeltaUIOrb(root)
+    local ok, desc = pcall(function() return root:GetDescendants() end)
+    if ok and type(desc) == "table" then
+        for _, d in ipairs(desc) do
+            if d.Name == "DeltaUI_OrbFrame" then return true end
+        end
+    end
+    return false
+end
 for _, c in ipairs(svc.CoreGui:GetChildren()) do
-    if c ~= oldContainer and isDeltaUIFolder(c) then
+    if c ~= oldContainer and (isDeltaUIFolder(c) or hasDeltaUIOrb(c)) then
         pcall(function() c:Destroy() end)
     end
 end
@@ -44901,30 +44912,44 @@ if not (_startupCfg and _startupCfg.compatibilityMode) then
     AntiTamper.start()
 end
 
--- 双球兜底：若两份脚本几乎同时执行（并发注入/旧脚本自动运行），
--- 各自启动清理时对方的容器可能还没建好，启动清理会漏掉它而形成两个悬浮球。
--- UI 构建完成后 2 秒、5 秒各补扫一次：自己还活着才清别人（被更新实例清掉后本副本自动弃权，避免互删）。
+-- 双球兜底：两份脚本几乎同时执行（并发注入/旧脚本自动运行/注入器开机自跑）时，
+-- 各自启动清理时对方可能还没建好，会漏清形成两个悬浮球。
+-- UI 构建完成后 2 秒、5 秒各补扫一次：扫 CoreGui 与隐藏层(gethui)的直接子项，
+-- 任意类型（Folder 或 ScreenGui）只要含悬浮球且不属于本副本链条，一律销毁；
+-- 本副本若已被更新实例清掉则自动弃权，避免两份互删到零。
+local function containsInstance(root, target)
+    if root == target then return true end
+    local ok, desc = pcall(function() return root:GetDescendants() end)
+    if ok and type(desc) == "table" then
+        for _, d in ipairs(desc) do
+            if d == target then return true end
+        end
+    end
+    return false
+end
 local function sweepLateDuplicates()
     local mine = uiContainer
     if not (mine and mine.Parent) then return end
+    local mySG = screenGui
+    local roots = {}
     for _, c in ipairs(svc.CoreGui:GetChildren()) do
-        if c ~= mine and isDeltaUIFolder(c) then
-            pcall(function() c:Destroy() end)
-        end
+        roots[#roots + 1] = c
     end
-    -- 非兼容模式下 protectGui 会把含悬浮球的 ScreenGui 挪进 gethui()，CoreGui 扫不到，这里补扫
     pcall(function()
         if typeof(gethui) == "function" then
             local hui = gethui()
-            if hui then
-                for _, g in ipairs(hui:GetChildren()) do
-                    if g ~= screenGui and g.ClassName == "ScreenGui" and g:FindFirstChild("DeltaUI_OrbFrame") then
-                        pcall(function() g:Destroy() end)
-                    end
+            if hui and hui ~= svc.CoreGui then
+                for _, c in ipairs(hui:GetChildren()) do
+                    roots[#roots + 1] = c
                 end
             end
         end
     end)
+    for _, r in ipairs(roots) do
+        if hasDeltaUIOrb(r) and not containsInstance(r, mine) and not containsInstance(r, mySG) then
+            pcall(function() r:Destroy() end)
+        end
+    end
 end
 task.delay(2, sweepLateDuplicates)
 task.delay(5, sweepLateDuplicates)
