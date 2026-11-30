@@ -37968,6 +37968,11 @@ _G.__DeltaUI_installExternalPage = installExternalPageFromURL
 _G.__DeltaUI_uninstallExternalPage = uninstallExternalPage
 _G.__DeltaUI_registerExternalPage = registerExternalPage
 _G.__DeltaUI_loadInstalledPages = loadInstalledPages
+_G.__DeltaUI_countInstalledPages = function()
+    local n = 0
+    for _ in ipairs(getInstalledPagesFromFiles()) do n = n + 1 end
+    return n
+end
 
 do
     function __reparent(row, sec)
@@ -38462,6 +38467,27 @@ local oldContainer = svc.CoreGui:FindFirstChild(containerName)
 if oldContainer then
     oldContainer:Destroy()
     task.wait(0.05)
+end
+-- 修复重跑脚本时悬浮图标重复：兼容模式下容器名固定可精确清理；
+-- 非兼容模式容器名是每次随机哈希，旧实例名永远对不上，这里统一按内容清理所有残留旧实例。
+do
+    local function isDeltaUIFolder(c)
+        if not c:IsA("Folder") or c == uiContainer then return false end
+        if c.Name == "DeltaUI_7f9a2b4c6d8e1035" then return true end
+        if #c.Name == 16 then
+            for i = 1, 16 do
+                local ch = c.Name:sub(i, i)
+                if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f")) then return false end
+            end
+            return c:FindFirstChild("DeltaUI_OrbFrame") ~= nil
+        end
+        return false
+    end
+    for _, c in ipairs(svc.CoreGui:GetChildren()) do
+        if c ~= oldContainer and isDeltaUIFolder(c) then
+            pcall(function() c:Destroy() end)
+        end
+    end
 end
 local uiContainer = create("Folder", {Name = containerName})
 uiContainer.Parent = svc.CoreGui
