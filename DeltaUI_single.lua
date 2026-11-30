@@ -38472,14 +38472,24 @@ end
 -- 非兼容模式容器名是每次随机哈希，旧实例名永远对不上，这里统一按内容清理所有残留旧实例。
 do
     local function isDeltaUIFolder(c)
-        if not c:IsA("Folder") or c == uiContainer then return false end
+        local okIsA, isFolder = pcall(function() return c:IsA("Folder") end)
+        if not (okIsA and isFolder) or c == uiContainer then return false end
         if c.Name == "DeltaUI_7f9a2b4c6d8e1035" then return true end
         if #c.Name == 16 then
             for i = 1, 16 do
                 local ch = c.Name:sub(i, i)
                 if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f")) then return false end
             end
-            return c:FindFirstChild("DeltaUI_OrbFrame") ~= nil
+            -- 悬浮球嵌在容器的 ScreenGui 里（隔了一层）：
+            -- 先查直接子层，再用 GetDescendants 兜底（不依赖 FindFirstChild 递归参数）
+            if c:FindFirstChild("DeltaUI_OrbFrame") then return true end
+            local ok, desc = pcall(function() return c:GetDescendants() end)
+            if ok and type(desc) == "table" then
+                for _, d in ipairs(desc) do
+                    if d ~= c and d.Name == "DeltaUI_OrbFrame" then return true end
+                end
+            end
+            return false
         end
         return false
     end
