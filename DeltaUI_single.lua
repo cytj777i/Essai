@@ -1,7 +1,3 @@
-
--- ============ 单文件构建启动器（自动生成，勿改） ============
--- 启动时把内置的 3 个页面 + lucide 图标库写入本地文件，
--- 之后 DeltaUI 直接读本地，无需联网下载。
 DELTA_SINGLE_PAGES = {
     agentless = {title = "AgentLess", icon = "atom", version = "1.0.0", src = [====[ 
 
@@ -7398,6 +7394,8 @@ end
 pcall(function()
 local AgentStatsUi = nil
 local AgentStatsOpen = false
+local AgentCloseStats
+local AgentWorkElapsed
 
 local function AgentComputeContext()
     local hist = AgentChatMemory and AgentChatMemory.conversationHistory
@@ -7585,7 +7583,7 @@ local function AgentOpenStats()
     AgentTween(AgentStatsUi.panel, { Position = UDim2.new(1, -AgentStatsUi.panelW, 0, 32) }, 0.3)
 end
 
-local function AgentCloseStats()
+function AgentCloseStats()
     if not AgentStatsOpen then return end
     AgentStatsOpen = false
     if not AgentStatsUi then return end
@@ -8644,7 +8642,7 @@ function AgentWorkTimerStop()
         AgentWorkStart = 0
     end
 end
-local function AgentWorkElapsed()
+function AgentWorkElapsed()
     local wt = AgentTotalWorkTime or 0
     if (AgentWorkStart or 0) ~= 0 then wt = wt + (tick() - AgentWorkStart) end
     return wt
@@ -37599,7 +37597,7 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
             autoRemoveCorruptPage(cleanupName)
             ShowNotification(t("page_blocked_instances") .. " " .. table.concat(risky, ", "), 4)
             return false
-        else
+        elseif not forceUnsafe then
             ShowNotification(t("page_risky_detected") .. " " .. table.concat(risky, ", "), 3)
         end
     end
