@@ -19125,8 +19125,11 @@ local function deobfLoadFiles()
         end
     end
     table.sort(result, function(a, b) return a:lower() < b:lower() end)
+    -- 上游遗留块：这段「还原函数逻辑」整理代码误混入 deobfLoadFiles，
+    -- 且引用了未定义的全局 blocks（pairs(nil) 崩溃）。隔离为未调用的函数，保持原文。
+    local _organizeRestoredUnused = function()
     local func_map = {}
-  for bid, block in pairs(blocks) do
+    for bid, block in pairs(blocks or {}) do
     if block and block.body then
       for _, stmt in ipairs(block.body) do
         local k = stmt[1] or stmt.tag
@@ -19216,6 +19219,8 @@ local function deobfLoadFiles()
     end
   end
   return organized
+    end
+    return result
 end
 
 local function deobfRefreshFileList()
