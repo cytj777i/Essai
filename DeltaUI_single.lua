@@ -7288,27 +7288,6 @@ local function AgentBuildGeneralSection(panel)
 end
 
 
-local function AgentMakeLucideX(parent, size, color)
-    local len = size * 0.62
-    local thick = math.max(2, math.floor(size * 0.12))
-    local base = {
-        BorderSizePixel = 0,
-        BackgroundColor3 = color,
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0.5, 0),
-        Parent = parent,
-    }
-    local a = create("Frame", base)
-    a.Size = UDim2.new(0, thick, 0, len)
-    a.Rotation = 45
-    corner(thick / 2, a)
-    local b = create("Frame", base)
-    b.Size = UDim2.new(0, thick, 0, len)
-    b.Rotation = -45
-    corner(thick / 2, b)
-    return a, b
-end
-
 local function AgentEnsureSettingsUI()
     if AgentSettingsUi then return end
     local scrim = create("TextButton", {
@@ -7501,7 +7480,7 @@ local function AgentEnsureStatsUI()
         Parent = panel,
     })
     create("TextLabel", {
-        Size = UDim2.new(1, -48, 1, 0),
+        Size = UDim2.new(1, -14, 1, 0),
         Position = UDim2.new(0, 14, 0, 0),
         BackgroundTransparency = 1,
         Text = "运行数据",
@@ -7511,20 +7490,6 @@ local function AgentEnsureStatsUI()
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = header,
     })
-    local closeBtn = create("TextButton", {
-        Name = "StatsCloseButton",
-        Size = UDim2.new(0, 30, 0, 30),
-        Position = UDim2.new(1, -40, 0, 7),
-        BackgroundColor3 = theme.surfaceLight or Color3.fromRGB(30, 36, 52),
-        BackgroundTransparency = 0.3,
-        BorderSizePixel = 0,
-        Text = "",
-        AutoButtonColor = false,
-        Parent = header,
-        ZIndex = 12,
-    })
-    corner(6, closeBtn)
-    AgentMakeLucideX(closeBtn, 15, theme.text or Color3.fromRGB(242, 245, 252))
     local list = create("Frame", {
         Size = UDim2.new(1, 0, 1, -52),
         Position = UDim2.new(0, 0, 0, 48),
@@ -7547,9 +7512,8 @@ local function AgentEnsureStatsUI()
     rows.files, rows.filesVal = AgentMakeStatRow(list, "创建/写入文件（数量）", "0")
     rows.time, rows.timeVal = AgentMakeStatRow(list, "任务总耗时", "0")
     rows.context, rows.contextVal = AgentMakeStatRow(list, "对话上下文长度", "0")
-    AgentStatsUi = { scrim = scrim, panel = panel, closeBtn = closeBtn, rows = rows, panelW = panelW }
+    AgentStatsUi = { scrim = scrim, panel = panel, rows = rows, panelW = panelW }
     scrim.MouseButton1Click:Connect(function() pcall(AgentCloseStats) end)
-    closeBtn.MouseButton1Click:Connect(function() pcall(AgentCloseStats) end)
 end
 
 local function AgentRefreshStats()
