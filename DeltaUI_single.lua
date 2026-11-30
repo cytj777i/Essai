@@ -6403,6 +6403,7 @@ end
 
 
 local AgentSettingsOpen = false
+local AgentCloseSettings
 local AgentSettingsUi = nil
 
 local function AgentTween(obj, props, dur)
@@ -7370,7 +7371,7 @@ local function AgentOpenSettings()
     pcall(function() AgentInputFrame.Visible = false end)
 end
 
-local function AgentCloseSettings()
+function AgentCloseSettings()
     AgentSettingsOpen = false
     pcall(function() AgentTitleLabel.Text = "AgentLess" end)
     if AgentSettingsUi then
@@ -9747,7 +9748,9 @@ local function buildAgentLessSettings(env, G)
         pcall(function()
             for _, c in ipairs(rowThinkingLevel:GetChildren()) do c:Destroy() end
             local id = readCfg().activeModel or "flash"
-            local caps = AgentGetThinkingCaps(id)
+            local capsFn = AgentGetThinkingCaps
+            if type(capsFn) ~= "function" and type(env) == "table" then capsFn = env.AgentGetThinkingCaps end
+            local caps = (type(capsFn) == "function") and capsFn(id) or nil
             if not (caps and caps.switchable) then
                 local note = create("TextLabel", {
                     Size = UDim2.new(1, 0, 0, 28),
@@ -9817,7 +9820,7 @@ local function buildAgentLessSettings(env, G)
     end
 
     refreshExternalRows(extEnabled)
-    refreshThinkingLevelRow()
+    pcall(refreshThinkingLevelRow)
 
     -- ===== 改造新增：AI 增强卡片（人格/权限/日志/流式/大字体 + 三个探测按钮）=====
     do
@@ -10131,6 +10134,7 @@ local function cbUiVersionNow()
     local ver
     pcall(function()
         local h = _G.DeltaPage
+        if type(h) ~= "table" then h = DeltaPage end  -- 兜底：直接读全局（沙箱 env 亦成立）
         if type(h) == "table" then
             if type(h.getUIVersion) == "function" then ver = h.getUIVersion() end
             if (not ver or ver == "") and type(h.uiVersion) == "string" then ver = h.uiVersion end
@@ -37576,15 +37580,16 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
         helpers.AddLog = AddLog
     end
 
-    local chunk = loadstring(code, "@external_page")
+    local chunk, lexErr = loadstring(code, "@external_page")
     if not chunk then
         pcall(function() frame:Destroy() end)
         _G.DeltaPage = prevPage
         autoRemoveCorruptPage(cleanupName)
+        local errSuffix = lexErr and (": " .. tostring(lexErr):sub(1, 120)) or ""
         if cleanupName then
-            ShowNotification(t("page_install_failed") .. " (" .. cleanupName .. ")", 3)
+            ShowNotification(t("page_install_failed") .. " (" .. cleanupName .. ")" .. errSuffix, 3)
         else
-            ShowNotification(t("page_install_failed"), 3)
+            ShowNotification(t("page_install_failed") .. errSuffix, 3)
         end
         return false
     end
@@ -37604,6 +37609,7 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
 
     local ok, ret = true, nil
     local env = nil
+    local tbForErr = (debug and debug.traceback) or nil
     _G.DeltaPageInfo = nil
     if safeMode then
 
@@ -37619,7 +37625,13 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
 
         _G.DeltaRegisterPage = function(def) captured = def end
         _G.DeltaPage = helpers
-        ok, ret = pcall(chunk)
+        if tbForErr then
+            ok, ret = xpcall(chunk, function(e)
+                return tostring(e) .. " |tb| " .. tostring(tbForErr("", 2)):gsub("[\r\n\t]+", " < ")
+            end)
+        else
+            ok, ret = pcall(chunk)
+        end
         _G.DeltaRegisterPage = prevReg
     end
 
@@ -37627,15 +37639,14 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
     _G.DeltaPageInfo = prevPageInfo
 
     if not ok then
-        if debug and debug.traceback then
-        end
         pcall(function() frame:Destroy() end)
         _G.DeltaPage = prevPage
         autoRemoveCorruptPage(cleanupName)
+        local errSuffix = ": " .. tostring(ret):sub(1, 300)
         if cleanupName then
-            ShowNotification(t("page_install_failed") .. " (" .. cleanupName .. ")", 3)
+            ShowNotification(t("page_install_failed") .. " (" .. cleanupName .. ")" .. errSuffix, 3)
         else
-            ShowNotification(t("page_install_failed"), 3)
+            ShowNotification(t("page_install_failed") .. errSuffix, 3)
         end
         return false
     end
@@ -37696,9 +37707,15 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
     if not table.find(customTabOrder, name) then insertBeforeSettings(customTabOrder, name) end
 
     if not safeMode then _G.DeltaPage = helpers end
-    local builtOk = true
+    local builtOk, builtErr = true, nil
     if type(def.build) == "function" then
-        builtOk = pcall(def.build, frame, helpers)
+        if tbForErr then
+            builtOk, builtErr = xpcall(def.build, function(e)
+                return tostring(e) .. " |tb| " .. tostring(tbForErr("", 2)):gsub("[\r\n\t]+", " < ")
+            end, frame, helpers)
+        else
+            builtOk, builtErr = pcall(def.build, frame, helpers)
+        end
     end
 
     if not builtOk then
@@ -37712,10 +37729,11 @@ function registerExternalPage(code, url, defOverride, forceUnsafe)
         _G.DeltaPage = prevPage
         autoRemoveCorruptPage(cleanupName or name)
         local failName = cleanupName or name
+        local failSuffix = ": " .. tostring(builtErr):sub(1, 300)
         if failName then
-            ShowNotification(t("page_install_failed") .. " (" .. failName .. ")", 3)
+            ShowNotification(t("page_install_failed") .. " (" .. failName .. ")" .. failSuffix, 3)
         else
-            ShowNotification(t("page_install_failed"), 3)
+            ShowNotification(t("page_install_failed") .. failSuffix, 3)
         end
         return false
     end
