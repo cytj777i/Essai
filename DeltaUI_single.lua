@@ -38434,33 +38434,31 @@ if oldContainer then
 end
 -- 修复重跑脚本时悬浮图标重复：兼容模式下容器名固定可精确清理；
 -- 非兼容模式容器名是每次随机哈希，旧实例名永远对不上，这里统一按内容清理所有残留旧实例。
-do
-    local function isDeltaUIFolder(c)
-        local okIsA, isFolder = pcall(function() return c:IsA("Folder") end)
-        if not (okIsA and isFolder) or c == uiContainer then return false end
-        if c.Name == "DeltaUI_7f9a2b4c6d8e1035" then return true end
-        if #c.Name == 16 then
-            for i = 1, 16 do
-                local ch = c.Name:sub(i, i)
-                if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f")) then return false end
+local function isDeltaUIFolder(c)
+    local okIsA, isFolder = pcall(function() return c:IsA("Folder") end)
+    if not (okIsA and isFolder) then return false end
+    if c.Name == "DeltaUI_7f9a2b4c6d8e1035" then return true end
+    if #c.Name == 16 then
+        for i = 1, 16 do
+            local ch = c.Name:sub(i, i)
+            if not ((ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "f")) then return false end
+        end
+        -- 悬浮球嵌在容器的 ScreenGui 里（隔了一层）：
+        -- 先查直接子层，再用 GetDescendants 兜底（不依赖 FindFirstChild 递归参数）
+        if c:FindFirstChild("DeltaUI_OrbFrame") then return true end
+        local ok, desc = pcall(function() return c:GetDescendants() end)
+        if ok and type(desc) == "table" then
+            for _, d in ipairs(desc) do
+                if d ~= c and d.Name == "DeltaUI_OrbFrame" then return true end
             end
-            -- 悬浮球嵌在容器的 ScreenGui 里（隔了一层）：
-            -- 先查直接子层，再用 GetDescendants 兜底（不依赖 FindFirstChild 递归参数）
-            if c:FindFirstChild("DeltaUI_OrbFrame") then return true end
-            local ok, desc = pcall(function() return c:GetDescendants() end)
-            if ok and type(desc) == "table" then
-                for _, d in ipairs(desc) do
-                    if d ~= c and d.Name == "DeltaUI_OrbFrame" then return true end
-                end
-            end
-            return false
         end
         return false
     end
-    for _, c in ipairs(svc.CoreGui:GetChildren()) do
-        if c ~= oldContainer and isDeltaUIFolder(c) then
-            pcall(function() c:Destroy() end)
-        end
+    return false
+end
+for _, c in ipairs(svc.CoreGui:GetChildren()) do
+    if c ~= oldContainer and isDeltaUIFolder(c) then
+        pcall(function() c:Destroy() end)
     end
 end
 local uiContainer = create("Folder", {Name = containerName})
@@ -44902,6 +44900,34 @@ local _startupCfg = loadConfig()
 if not (_startupCfg and _startupCfg.compatibilityMode) then
     AntiTamper.start()
 end
+
+-- 双球兜底：若两份脚本几乎同时执行（并发注入/旧脚本自动运行），
+-- 各自启动清理时对方的容器可能还没建好，启动清理会漏掉它而形成两个悬浮球。
+-- UI 构建完成后 2 秒、5 秒各补扫一次：自己还活着才清别人（被更新实例清掉后本副本自动弃权，避免互删）。
+local function sweepLateDuplicates()
+    local mine = uiContainer
+    if not (mine and mine.Parent) then return end
+    for _, c in ipairs(svc.CoreGui:GetChildren()) do
+        if c ~= mine and isDeltaUIFolder(c) then
+            pcall(function() c:Destroy() end)
+        end
+    end
+    -- 非兼容模式下 protectGui 会把含悬浮球的 ScreenGui 挪进 gethui()，CoreGui 扫不到，这里补扫
+    pcall(function()
+        if typeof(gethui) == "function" then
+            local hui = gethui()
+            if hui then
+                for _, g in ipairs(hui:GetChildren()) do
+                    if g ~= screenGui and g.ClassName == "ScreenGui" and g:FindFirstChild("DeltaUI_OrbFrame") then
+                        pcall(function() g:Destroy() end)
+                    end
+                end
+            end
+        end
+    end)
+end
+task.delay(2, sweepLateDuplicates)
+task.delay(5, sweepLateDuplicates)
 
 _G.__DeltaUI_makeModuleCard = makeModuleCard
 
