@@ -1493,6 +1493,54 @@ local function AgentGetOutputDir()
     return outputDir
 end
 
+-- ===== 改造新增：服务器工作目录（DeltaUI/AIFiles/<游戏名_服务器ID>/）=====
+-- 输出长文自动落盘到这里；每个 Roblox 服务器（JobId）一个子文件夹，输入/输出都放这
+local _agentServerTagCache = nil
+local function AgentServerTag()
+    if _agentServerTagCache then return _agentServerTagCache end
+    local nm = tostring(game.Name or "Game")
+    nm = nm:gsub("[/\\:*?\"<>|%\r\n\t ]+", "_")
+    if nm == "" then nm = "Game" end
+    if #nm > 24 then nm = nm:sub(1, 24) end
+    local job = tostring(game.JobId or "")
+    if job == "" or job == "00000000-0000-0000-0000-000000000000" then
+        job = "p" .. tostring(game.PlaceId or 0)
+    else
+        job = job:sub(1, 8)
+    end
+    _agentServerTagCache = nm .. "_" .. job
+    return _agentServerTagCache
+end
+local _agentWorkDirOk = nil
+local function AgentWorkDir()
+    local dir = "DeltaUI/AIFiles/" .. AgentServerTag()
+    if _agentWorkDirOk ~= true and makefolder then
+        pcall(function()
+            if not isfolder("DeltaUI") then makefolder("DeltaUI") end
+            if not isfolder("DeltaUI/AIFiles") then makefolder("DeltaUI/AIFiles") end
+            if not isfolder(dir) then makefolder(dir) end
+        end)
+        _agentWorkDirOk = (isfolder and isfolder(dir)) and true or false
+    end
+    return dir
+end
+local _workSpillSeq = 0
+local function AgentSpillToolOutput(toolName, text)
+    if type(text) ~= "string" or #text < 200 then return nil end
+    if not writefile then return nil end
+    local okDir = pcall(AgentWorkDir)
+    if not okDir then return nil end
+    local dir = "DeltaUI/AIFiles/" .. AgentServerTag()
+    if isfolder and not isfolder(dir) then return nil end
+    _workSpillSeq = _workSpillSeq + 1
+    local safeName = tostring(toolName or "tool"):gsub("[^%w_]", "")
+    if safeName == "" then safeName = "tool" end
+    local fpath = dir .. "/out_" .. tostring(_workSpillSeq) .. "_" .. safeName .. "_" .. tostring(os.time()):sub(-6) .. ".txt"
+    local okW = pcall(writefile, fpath, text)
+    if not okW then return nil end
+    return fpath
+end
+
 local function AgentCalculateThinkingDuration(steps, inputType)
     local base = 0.25
     local typeMultiplier = {
@@ -2842,12 +2890,36 @@ end
 
 local AGENT_PROVIDERS = {
     freeai = {
-        label = "内置免费AI",
+        label = "内置免费AI·Pollinations",
         endpoint = "https://text.pollinations.ai/openai",
         apiKey = "",
         isClaude = false,
         noThinking = true,
         defaultModel = "openai-fast",
+    },
+    freeai2 = {
+        label = "内置免费AI·KeyLLM",
+        endpoint = "https://api.keyllmfreeapi.com/v1/chat/completions",
+        apiKey = "",
+        isClaude = false,
+        noThinking = true,
+        defaultModel = "free-ai",
+    },
+    freeai3 = {
+        label = "内置免费AI·FreeAIKeys",
+        endpoint = "https://api.freeaikeysapi.com/v1/chat/completions",
+        apiKey = "",
+        isClaude = false,
+        noThinking = true,
+        defaultModel = "free-ai",
+    },
+    freeai4 = {
+        label = "内置免费AI·APIllm",
+        endpoint = "https://api.apillmfree.com/v1/chat/completions",
+        apiKey = "",
+        isClaude = false,
+        noThinking = true,
+        defaultModel = "free-ai",
     },
     flash = {
         label = "DeepSeek",
@@ -2922,6 +2994,9 @@ local AGENT_PROVIDERS = {
 AgentUI = { objects = {}, presetFrame = nil, presetStatus = nil, presetArea = nil, thinkFrame = nil, currentPresetId = nil }
 AGENT_THINKING_CAPS = {
     freeai  = {switchable = false},
+    freeai2 = {switchable = false},
+    freeai3 = {switchable = false},
+    freeai4 = {switchable = false},
     flash   = {switchable = false},
     claude  = {switchable = false},
     aiagent = {switchable = false},
@@ -3093,6 +3168,21 @@ end
 
 function AgentGetThinkingCaps(id)
     id = tostring(id or AgentLocalAIConfig.activeModel or "flash")
+    local cfgP = AgentReadCfg()
+    if type(cfgP.thinkingProbe) == "table" then
+        local probe = cfgP.thinkingProbe[id]
+        if type(probe) == "table" and tostring(probe.model) == tostring(AgentLocalAIConfig.model or "") then
+            if probe.style ~= "none" and type(probe.levels) == "table" and #probe.levels > 0 then
+                return {
+                    switchable = true,
+                    levels = probe.levels,
+                    style = (probe.style == "reasoning_bool") and "reasoning_bool" or "reasoning_effort",
+                    probed = true,
+                }
+            end
+            return { switchable = false, probed = true }
+        end
+    end
     local caps = AGENT_THINKING_CAPS[id] or AGENT_THINKING_CAPS.flash
     if id == "custom" then
         local saved = AgentReadCfg()
@@ -3128,7 +3218,9 @@ function AgentInjectThinkingLevel(body)
     if type(lvl) ~= "string" then return end
     local thinkingOn = (AgentLocalAIConfig.thinkingDisabled == false) or (cfg.thinkingMode == true)
     if not thinkingOn then return end
-    if caps.style == "qwen" or caps.style == "hunyuan" then
+    if caps.style == "reasoning_bool" then
+        body.reasoning = true
+    elseif caps.style == "qwen" or caps.style == "hunyuan" then
         body.enable_thinking = true
         body.thinking_budget = AGENT_THINKING_CAPS._params.budget[lvl] or 4096
     else
@@ -3137,8 +3229,27 @@ function AgentInjectThinkingLevel(body)
 end
 
 
+local _thinkingProbeAutoTried = {}
 function AgentRefreshThinkingControl()
     if not AgentUI.thinkFrame then return end
+    -- 改造新增：打开思考面板时，对本 服务商+模型 自动探测一次思考强度（会话内防重复）
+    local apId = tostring(AgentLocalAIConfig.activeModel or "flash")
+    local apModel = tostring(AgentLocalAIConfig.model or "")
+    local apKey = apId .. "|" .. apModel
+    if not _thinkingProbeAutoTried[apKey] then
+        local cfgA = AgentReadCfg()
+        local needProbe = true
+        if type(cfgA.thinkingProbe) == "table" then
+            local hit = cfgA.thinkingProbe[apId]
+            if type(hit) == "table" and tostring(hit.model) == apModel then needProbe = false end
+        end
+        if needProbe then
+            _thinkingProbeAutoTried[apKey] = true
+            pcall(AgentProbeThinking)
+        else
+            _thinkingProbeAutoTried[apKey] = true
+        end
+    end
     pcall(function()
         for _, c in ipairs(AgentUI.thinkFrame:GetChildren()) do c:Destroy() end
         local id = AgentLocalAIConfig.activeModel or "flash"
@@ -3810,6 +3921,9 @@ local function AgentBuildSystemPrompt()
         end
     end
     head[#head + 1] = "【注入器环境】" .. AgentInjectorCapsText() .. "。想知道游戏输出了什么，用 get_game_log 工具查游戏日志。"
+    pcall(function()
+        head[#head + 1] = "【技能与文件】你的工具输出太长会自动截断并保存成文件（完整路径在结果末尾）。别猜内容被删了什么：用 list_work_files 找文件，用 read_file(路径, start_line, count) 自选读你要的段落；save_work_file 可自己存输入和中间结果。工作目录（本机自动按服务器分文件夹）：" .. AgentWorkDir() .. "。execute_lua 是执行代码（受用户设置的执行权限约束），跑完用 get_game_log 看 print 结果。"
+    end)
     if #head == 0 then return base end
     return table.concat(head, "\n\n") .. "\n\n" .. base
 end
@@ -4068,33 +4182,82 @@ function AgentProbeModels()
     end)
 end
 
-function AgentProbeThinking()
-    local levels = {"low", "medium", "high"}
-    AgentProbeNotify("正在探测思考强度支持（连发 3 次小请求）…")
+local function AgentProbeHasReasoning(dec)
+    if type(dec) ~= "table" then return false end
+    local ch = (dec.choices and dec.choices[1] and dec.choices[1].message)
+    if type(ch) ~= "table" then return false end
+    local r1 = ch.reasoning
+    local r2 = ch.reasoning_content
+    return (type(r1) == "string" and r1 ~= "") or (type(r2) == "string" and r2 ~= "")
+end
+
+function AgentProbeThinking(onDone)
+    local pid = tostring(AgentLocalAIConfig.activeModel or "")
+    local model = tostring(AgentLocalAIConfig.model or "")
+    AgentProbeNotify("正在自动探测思考强度（最多 2 个小请求）…")
     task.spawn(function()
-        local supported = {}
+        local rateLimited = false
         local lastErr = nil
-        for _, lv in ipairs(levels) do
-            local ok, err = AgentProbeRequest({
+        local function looksLimited(e)
+            e = tostring(e or "")
+            return e:find("402") ~= nil or e:find("429") ~= nil or e:lower():find("rate") ~= nil or e:lower():find("retry") ~= nil or e:lower():find("limit") ~= nil
+        end
+        local result = nil
+        local tryEffort = function()
+            local okB, errB, decB = AgentProbeRequest({
                 messages = {{role = "user", content = "hi"}},
-                max_tokens = 4,
-                reasoning_effort = lv,
+                max_tokens = 256,
+                reasoning_effort = "high",
             })
-            if ok then
-                supported[#supported + 1] = lv
+            if okB and AgentProbeHasReasoning(decB) then
+                return { style = "reasoning_effort", levels = {"低", "中", "高"} }
+            end
+            if (not okB) and looksLimited(errB) then rateLimited = true end
+            lastErr = tostring(errB or errB)
+            return nil
+        end
+        -- 探测A：reasoning:true（布尔开关型，免费 free-ai 系列实测支持）
+        local okA, errA, decA = AgentProbeRequest({
+            messages = {{role = "user", content = "hi"}},
+            max_tokens = 256,
+            reasoning = true,
+        })
+        if okA and AgentProbeHasReasoning(decA) then
+            result = { style = "reasoning_bool", levels = {"开"} }
+        elseif okA then
+            -- 支持请求但没思考输出 → 再试三档 reasoning_effort
+            result = tryEffort()
+        elseif looksLimited(errA) then
+            rateLimited = true
+            lastErr = tostring(errA)
+        else
+            -- 参数被拒 → 再试三档 reasoning_effort
+            result = tryEffort()
+            lastErr = tostring(errA)
+        end
+        if rateLimited then
+            AgentProbeNotify("探测被限流（免费池约45秒1次），稍后再点『探测思考』")
+        else
+            local cfg = AgentReadCfg()
+            cfg.thinkingProbe = cfg.thinkingProbe or {}
+            cfg.thinkingProbe[pid] = {
+                model = model,
+                style = result and result.style or "none",
+                levels = result and result.levels or {},
+            }
+            AgentWriteCfg("thinkingProbe", cfg.thinkingProbe)
+            if result then
+                AgentProbeNotify("探测到思考强度：" .. table.concat(result.levels, "、") .. "，选择框已更新")
             else
-                lastErr = tostring(err)
+                AgentProbeNotify("该模型没有思考输出，深度思考对它无效")
             end
         end
-        local okG, Gp = pcall(function() return getGlobalEnv() end)
-        if okG and type(Gp) == "table" then Gp.__DeltaAI_thinkingProbe = supported end
-        if #supported > 0 then
-            AgentWriteCfg("thinkingProbeResult", table.concat(supported, "/"))
-            AgentProbeNotify("该模型支持思考强度：" .. table.concat(supported, "、") .. "，可在设置页思考级别下拉快速选")
-        else
-            AgentWriteCfg("thinkingProbeResult", "none")
-            AgentProbeNotify("该模型可能不支持思考强度参数：" .. tostring(lastErr))
-        end
+        pcall(function()
+            local okG, Gp = getGlobalEnv()
+            if okG and type(Gp) == "table" then Gp.__DeltaAI_thinkingProbe = result and result.levels or {} end
+        end)
+        pcall(AgentRefreshThinkingControl)
+        if type(onDone) == "function" then pcall(onDone) end
     end)
 end
 
@@ -4313,6 +4476,8 @@ local AGENT_DEEPSEEK_TOOLS = {
     {type="function", ["function"]={name="search_objects", description="搜索对象", parameters={type="object", properties={name={type="string"}}, required={"name"}}}},
     {type="function", ["function"]={name="count_output_files", description="统计输出文件数", parameters={type="object"}}},
     {type="function", ["function"]={name="list_output_files", description="列出输出文件", parameters={type="object"}}},
+    {type="function", ["function"]={name="list_work_files", description="列出本服务器工作目录（DeltaUI/AIFiles/<游戏_服务器ID>/）里的文件。工具长输出会自动落盘成 out_*.txt：先在这里找到文件名，再用 read_file 按行读你要的那一段", parameters={type="object"}}},
+    {type="function", ["function"]={name="save_work_file", description="把文本存进本服务器工作目录（输入、笔记、中间结果都可以存）。返回完整路径，之后可用 read_file 按行读取", parameters={type="object", properties={name={type="string", description="文件名，如 notes.txt"}, content={type="string", description="要保存的文本"}}, required={"name","content"}}}},
     {type="function", ["function"]={name="delete_recent_files", description="删除最近文件", parameters={type="object"}}},
     {type="function", ["function"]={name="noclip", description="穿墙", parameters={type="object", properties={enabled={type="boolean"}}}}},
     {type="function", ["function"]={name="anti_fling", description="防甩飞", parameters={type="object", properties={enabled={type="boolean"}}}}},
@@ -5992,6 +6157,41 @@ local function AgentExecuteToolCall(tool, args)
             if okDel then return "已删除最近生成的文件，共清理 " .. tostring(deleted) .. " 个" end
             return "删除失败: " .. tostring(deleted)
 
+        elseif tool == "list_work_files" then
+            local dir = AgentWorkDir()
+            local files = {}
+            if isfolder and listfiles and isfolder(dir) then
+                for _, f in ipairs(listfiles(dir) or {}) do
+                    if isfile and isfile(f) then
+                        local sizeTag = ""
+                        pcall(function()
+                            if filesize then
+                                local sz = tonumber(filesize(f)) or 0
+                                sizeTag = "（" .. string.format("%.1f", sz / 1024) .. " KB）"
+                            end
+                        end)
+                        table.insert(files, f .. sizeTag)
+                    end
+                end
+            end
+            table.sort(files)
+            if #files == 0 then
+                return "服务器工作目录 " .. dir .. " 目前是空的。工具长输出会自动存到这里；你也可以用 save_work_file 主动存东西。"
+            end
+            return "服务器工作目录：" .. dir .. "，共 " .. #files .. " 个文件：\n" .. table.concat(files, "\n")
+
+        elseif tool == "save_work_file" then
+            local nm = tostring(args.name or "")
+            nm = nm:gsub("[/\\:*?\"<>|%\r\n\t ]+", "_")
+            if nm == "" then return "需要提供文件名 name（如 notes.txt）" end
+            if #nm > 48 then nm = nm:sub(1, 48) end
+            if not nm:match("%.%w+$") then nm = nm .. ".txt" end
+            local content = tostring(args.content or "")
+            local fpath = AgentWorkDir() .. "/" .. nm
+            local okW = pcall(writefile, fpath, content)
+            if not okW then return "写入失败：" .. fpath end
+            return "已保存到 " .. fpath .. "（" .. #content .. " 字符）。想看内容用 read_file(" .. fpath .. ", start_line, count)。"
+
         elseif tool == "noclip" then
             return AgentSetNoclip(args.enabled ~= false)
 
@@ -6194,7 +6394,23 @@ local function AgentGenerateResponseCore(input, authToken)
                 elseif toolName == "list_output_files" or toolName == "edit_file" then
                     resultCap = 4000
                 end
-                local toolResult = AgentSafeString(AgentExecuteToolCall(toolName, toolArgs), resultCap)
+                local toolResultRaw = AgentExecuteToolCall(toolName, toolArgs)
+                local toolResult
+                if type(toolResultRaw) == "string" and #toolResultRaw > resultCap and toolResultRaw ~= "__PERMISSION_DENIED__" then
+                    -- 改造新增：超长输出自动落盘到本服务器工作目录，AI 可用 read_file 自选读哪一段
+                    local spillPath = AgentSpillToolOutput(toolName, toolResultRaw)
+                    if spillPath then
+                        local head = toolResultRaw:sub(1, 1200)
+                        local tail = #toolResultRaw > 1800 and toolResultRaw:sub(-600) or ""
+                        local totalLines = select(2, toolResultRaw:gsub("\n", "")) + 1
+                        toolResult = AgentSafeString(head .. (tail ~= "" and ("\n……（中间省略，全长 " .. #toolResultRaw .. " 字符 / " .. totalLines .. " 行）……\n" .. tail) or ""), resultCap)
+                        toolResult = toolResult .. "\n【完整输出已保存】" .. spillPath .. " —— 想细看哪一段就用 read_file(路径, start_line, count) 读"
+                    else
+                        toolResult = AgentSafeString(toolResultRaw, resultCap)
+                    end
+                else
+                    toolResult = AgentSafeString(toolResultRaw, resultCap)
+                end
 
                 
                 local sig = toolName
@@ -7229,14 +7445,14 @@ local function AgentBuildProviderSection(panel)
         create("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, Padding = UDim.new(0, 6), Parent = AgentUI.thinkFrame })
     end
 
-    AgentMakeToggleRow(body, "启用外部 API", function() return AgentReadCfg().useExternalApi == true end,
+    AgentMakeToggleRow(body, "启用外部 API", function() return AgentReadCfg().useExternalApi ~= false end,
         function(v) AgentWriteCfg("useExternalApi", v); if providerBody then providerBody.Visible = v end; pcall(updateExternalApiUI, v) end)
 
     
     pcall(AgentRefreshPresetModels, cur)
     pcall(AgentRefreshThinkingControl)
     
-    if providerBody then providerBody.Visible = (AgentReadCfg().useExternalApi == true) end
+    if providerBody then providerBody.Visible = (AgentReadCfg().useExternalApi ~= false) end
     return card
 end
 
@@ -8659,7 +8875,7 @@ local function AgentGenerateResponse(userInput, authToken)
     AgentWorkTimerStart()
 
     local cfgLocalUseApi = loadConfig()
-    if not cfgLocalUseApi.useExternalApi then
+    if cfgLocalUseApi.useExternalApi == false then
         local lr = localModelChat(input)
         if lr and lr ~= "" then
             AgentWorkTimerStop()
@@ -9152,7 +9368,7 @@ AgentSendMessage = function()
     
     
     local cfgSendUseApi = loadConfig()
-    if not cfgSendUseApi.useExternalApi then
+    if cfgSendUseApi.useExternalApi == false then
         if not localModelInstalled() then
             AgentInputBox.Text = ""
             AgentAddMessage(text, true)
@@ -9773,7 +9989,7 @@ local function buildAgentLessSettings(env, G)
     end
 
     local cfg = readCfg()
-    local extEnabled = cfg.useExternalApi == true
+    local extEnabled = cfg.useExternalApi ~= false
 
     if type(makeToggle) == "function" and rowExtApi then
         makeToggle(rowExtApi, extEnabled, function(state)
@@ -10014,7 +10230,7 @@ local function buildAgentLessEnv(frame, helpers)
             if type(loader) == "function" then
                 local ok, cfg = pcall(loader)
                 cfg = ok and cfg or nil
-                if type(cfg) == "table" then enabled = cfg.useExternalApi == true end
+                if type(cfg) == "table" then enabled = cfg.useExternalApi ~= false end
             end
         end
         if env.AgentModelLabel then
