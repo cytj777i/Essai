@@ -11244,21 +11244,60 @@ function pageDef.build(frame, helpers)
         end
     end
 
-    
-    if type(setfenv) ~= "function" then
-        fail("AgentLess 需要在主环境(免沙箱)加载：请升级 DeltaUI 的官方页面放行，或在设置中关闭「页面安全模式」")
-        return
-    end
-
     local env = buildAgentLessEnv(frame, helpers)
-    local loadOk, chunk, compileErr = pcall(loadstring, AGENTLESS_SOURCE, "@DeltaUI_AgentLess")
-    if not loadOk or type(chunk) ~= "function" then
-        fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or chunk))
-        return
-    end
-    setfenv(chunk, env)
 
-    local ok, runErr = pcall(chunk)
+    -- 真机执行器里 setfenv 常被禁用或为 no-op（getfenv 指向独立环境），
+    -- 单纯 setfenv(chunk, env) 会让页面里的 theme/create/contentFrame 等
+    -- 宿主符号全部变成 nil，导致「标签能点开、页面却空白」。
+    -- 策略：探测 setfenv 是否真的生效；生效则走原路径，失效(no-op)则用
+    -- 「参数注入 + local 声明」兜底，把宿主符号直接绑成 chunk 内的 local。
+    local function setfenvWorks()
+        if type(setfenv) ~= "function" then return false end
+        local probe = function() return _ENV end
+        local marker = {}
+        local okP = pcall(setfenv, probe, setmetatable({}, { __index = function(_, k)
+            if k == "__DeltaSetfenvProbe" then return marker end
+            return nil
+        end }))
+        if not okP then return false end
+        local okR, got = pcall(probe)
+        return okR and got == marker
+    end
+
+    local ok, runErr
+    if setfenvWorks() then
+        -- 原路径：setfenv 可用，页面源码里的全局赋值正好写进 env
+        local loadOk, chunk, compileErr = pcall(loadstring, AGENTLESS_SOURCE, "@DeltaUI_AgentLess")
+        if not loadOk or type(chunk) ~= "function" then
+            fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or chunk))
+            return
+        end
+        pcall(setfenv, chunk, env)
+        ok, runErr = pcall(chunk)
+    else
+        -- 兜底：setfenv 是 no-op，用参数把宿主符号注入成 local
+        local injected = {
+            "__AGENTLESS_FRAME", "__AGENTLESS_HELPERS", "__AGENTLESS_HOST",
+            "contentFrame", "svc", "v7", "theme", "_G",
+        }
+        for _, k in ipairs(HOST_BINDINGS) do injected[#injected + 1] = k end
+        local decls, seen = {}, {}
+        for _, k in ipairs(injected) do
+            if not seen[k] then
+                seen[k] = true
+                decls[#decls + 1] = 'local ' .. k .. ' = __AE("' .. k .. '")'
+            end
+        end
+        local wrapped = 'return function(__AE)\n' .. table.concat(decls, '\n')
+            .. '\n' .. AGENTLESS_SOURCE .. '\nend'
+        local loadOk, factory, compileErr = pcall(loadstring, wrapped, "@DeltaUI_AgentLess")
+        if not loadOk or type(factory) ~= "function" then
+            fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or factory))
+            return
+        end
+        local chunk = factory()
+        ok, runErr = pcall(chunk, function(k) return env[k] end)
+    end
     if not ok then
         fail("AgentLess 页面构建失败: " .. tostring(runErr))
         warn("[AgentLess] runtime error: " .. tostring(runErr))
@@ -34385,7 +34424,9 @@ do
         local okSame = false
         if skipIfSame and isfile and isfile(path) then
             local okR, c = pcall(readfile, path)
-            if okR and type(c) == "string" and #c == #content then okSame = true end
+            -- 必须逐字节比对：旧逻辑只比长度，源码改动若长度恰好不变
+            -- （例如修 bug 时增删抵消）旧文件不会被覆盖，修复永远不生效。
+            if okR and type(c) == "string" and c == content then okSame = true end
         end
         if not okSame then write() end
     end
@@ -40472,11 +40513,6 @@ local name = filePath:match("([^/]*)%.lua$") or filePath:match("([^/]*)$")
                             orbFrame.BackgroundTransparency = 0.1
                         end
                         if orbStroke then orbStroke.Transparency = 0 end
-                        orbPulseActive = true
-                        if orbPulseConn then pcall(function() orbPulseConn:Disconnect() end) end
-                        if type(orbPulse) == "function" then
-                            orbPulseConn = svc.RunService.RenderStepped:Connect(orbPulse)
-                        end
                     end)
                 end)
                 if not okAll then
@@ -45439,7 +45475,6 @@ function addStoreScriptToGamepad(item)
     installedModules[item.name] = meta
     refreshScriptList(searchInput.Text)
 end
-_G.__DeltaUI_removeStoreScript = removeStoreScript
 
 function removeStoreScript(name)
     ensureStoreFolder()
@@ -45599,7 +45634,7 @@ function makeModuleCard(item, layoutOrder, isManageMode, filter)
             return
         end
         if downloading then return end
-        local downloading = true
+        downloading = true
         actionBtn.BackgroundColor3 = theme.surface
         actionBtn.BackgroundTransparency = 0.5
         progressBar.Size = UDim2.new(0, 0, 1, 0)
@@ -45879,7 +45914,6 @@ function makeModuleCard(item, layoutOrder, isManageMode, filter)
 
     return card
 end
-_G.__DeltaUI_cloudRefreshLock = cloudRefreshLock
 
 cloudRefreshLock = false
 pendingCloudRefresh = nil
@@ -46136,11 +46170,6 @@ if not (_startupCfg and _startupCfg.compatibilityMode) then
     AntiTamper.start()
 end
 
--- 双球兜底：两份脚本几乎同时执行（并发注入/旧脚本自动运行/注入器开机自跑）时，
--- 各自启动清理时对方可能还没建好，会漏清形成两个悬浮球。
--- UI 构建完成后 2 秒、5 秒各补扫一次：扫 CoreGui 与隐藏层(gethui)的直接子项，
--- 任意类型（Folder 或 ScreenGui）只要含悬浮球且不属于本副本链条，一律销毁；
--- 本副本若已被更新实例清掉则自动弃权，避免两份互删到零。
 local function containsInstance(root, target)
     if root == target then return true end
     local ok, desc = pcall(function() return root:GetDescendants() end)
@@ -46242,7 +46271,6 @@ _G.__DeltaUI_lineNumberLabel = lineNumberLabel
 _G.__DeltaUI_editOverlay = editOverlay
 _G.__DeltaUI_execBtn = execBtn
 _G.__DeltaUI_clearBtn = clearBtn
-_G.__DeltaUI_pasteBtn = pasteBtn
 _G.__DeltaUI_execClipBtn = execClipBtn
 _G.__DeltaUI_consoleClearBtn = consoleClearBtn
 _G.__DeltaUI_consoleScroll = consoleScroll
@@ -46321,8 +46349,6 @@ _G.__DeltaUI_loadConfig = loadConfig
 _G.__DeltaUI_saveConfig = saveConfig
 _G.__DeltaUI_registerTranslation = registerTranslation
 _G.__DeltaUI_applyGradient = applyGradient
-_G.__DeltaUI_setProgress = setProgress
-_G.__DeltaUI_startDownload = startDownload
 _G.__DeltaUI_isCollapsed = isCollapsed
 _G.__DeltaUI_orbDragOffset = orbDragOffset
 _G.__DeltaUI_orbDragStart = orbDragStart
