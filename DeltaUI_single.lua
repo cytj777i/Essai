@@ -230,7 +230,7 @@ local AgentTypewriteMessage
 local AgentRenderMessageWithCode
 local AgentSendMessage
 do
-local AgentChatMemory = { lastPath = nil, lastObj = nil, lastDeletedDir = nil }
+AgentChatMemory = { lastPath = nil, lastObj = nil, lastDeletedDir = nil }
 local AgentResumeParent = nil
 
 
@@ -761,7 +761,7 @@ local function AgentGenerateStatsText(done)
     return table.concat(parts, " · ")
 end
 
-local AgentCurrentSession = {
+AgentCurrentSession = {
     sessionDir = nil,
     sessionFile = nil,
     placeId = nil,
@@ -897,6 +897,8 @@ local function AgentLoadChatHistory(chatFolder)
     AgentCurrentSession.sessionKey = chatFolder.name
     AgentCurrentSession.sessionTitle = data.metadata and data.metadata.title or chatFolder.name
     AgentCurrentSession.sessionTime = data.createdAt or os.time()
+    AgentCurrentSession.pinned = (data.metadata and data.metadata.pinned) and true or false
+    AgentCurrentSession.digest = data.metadata and data.metadata.digest
     AgentCurrentSession.placeId = tonumber(game.PlaceId or 0) or 0
     AgentCurrentSession.isFirstRound = false
     return true
@@ -1032,7 +1034,7 @@ AgentPromptResumeChat = function()
     return true
 end
 
-local function AgentSaveChatHistory()
+function AgentSaveChatHistory()
     if not writefile or not svc.HttpService then return end
 
     local sessionDir = AgentInitSessionDir()
@@ -1068,7 +1070,9 @@ local function AgentSaveChatHistory()
             totalRounds = #messages,
             title = AgentCurrentSession.sessionTitle or "新对话",
             model = lastModel,
-            models = modelList
+            models = modelList,
+            pinned = AgentCurrentSession.pinned or false,
+            digest = AgentCurrentSession.digest
         }
     }
 
@@ -2871,7 +2875,7 @@ AgentLocalAIConfig = {
 
 
 
-local function AgentReadCfg()
+function AgentReadCfg()
     local ok, c = pcall(loadConfig)
     if ok and type(c) == "table" then return c end
     return {}
@@ -3941,9 +3945,13 @@ local function AgentBuildLLMMessages(input)
     -- 摘要压缩：被截断的更早对话压成一条 system 摘要
     local conv = context.conversation
     if cfg.summaryCompress ~= false and #conv > 0 then
+        local digestText = AgentCurrentSession.digest
+        if type(digestText) == "string" and digestText ~= "" then
+            messages[#messages + 1] = {role = "system", content = "（前情摘要）\n" .. digestText}
+        end
         local all = (AgentChatMemory and AgentChatMemory.conversationHistory) or {}
         local skipped = #all - #conv
-        if skipped > 0 then
+        if skipped > 0 and not (type(digestText) == "string" and digestText ~= "") then
             local parts = {}
             for i = 1, skipped do
                 local m = all[i]
@@ -4996,6 +5004,29 @@ local function AgentListAllChats()
             if title == "" or title == "null" then title = name end
             local t = (data and data.updatedAt) or (data and data.createdAt) or 0
             if tonumber(t) then t = tonumber(t) else t = 0 end
+            local preview = ""
+            if data and type(data.messages) == "table" then
+                for _, m in ipairs(data.messages) do
+                    if m and m.role == "user" then
+                        local c = m.content
+                        if type(c) == "table" then
+                            local parts = {}
+                            for _, p in ipairs(c) do
+                                if type(p) == "table" then
+                                    parts[#parts + 1] = tostring(p.text or p.content or "")
+                                else
+                                    parts[#parts + 1] = tostring(p)
+                                end
+                            end
+                            c = table.concat(parts, " ")
+                        end
+                        preview = tostring(c or "")
+                        preview = preview:gsub("[\r\n]+", " ")
+                        if #preview > 48 then preview = preview:sub(1, 48) .. "…" end
+                        break
+                    end
+                end
+            end
             list[#list + 1] = {
                 path = folder,
                 file = path,
@@ -5005,10 +5036,15 @@ local function AgentListAllChats()
                 count = (data and type(data.messages) == "table" and #data.messages) or 0,
                 model = (data and data.metadata and data.metadata.model) or nil,
                 models = (data and data.metadata and type(data.metadata.models) == "table" and data.metadata.models) or nil,
+                pinned = (data and data.metadata and data.metadata.pinned) and true or false,
+                preview = preview,
             }
         end
     end
     table.sort(list, function(a, b)
+        local pa = a.pinned and 1 or 0
+        local pb = b.pinned and 1 or 0
+        if pa ~= pb then return pa > pb end
         if a.time == b.time then return a.title > b.title end
         return a.time > b.time
     end)
@@ -6332,6 +6368,10 @@ local function AgentGenerateResponseCore(input, authToken)
     local stallWarned = false    
 
     for iter = 1, maxIter do
+        if AgentAbortFlag then
+            table.insert(steps, {phase = "stop", output = "用户已停止本轮"})
+            break
+        end
         if AgentCustomProgressMsg ~= "" then
             AgentThinkingPhase = AgentCustomProgressMsg
         elseif AgentLastToolPhase ~= "" then
@@ -6641,6 +6681,40 @@ else
         TextYAlignment = Enum.TextYAlignment.Center,
         Parent = AgentStatsButton,
     })
+end
+
+
+AgentSessionsButton = create("TextButton", {
+    Name = "SessionsButton",
+    Size = UDim2.new(0, 24, 0, 24),
+    Position = UDim2.new(1, -86, 0.5, -12),
+    BackgroundColor3 = theme.surfaceLight,
+    BackgroundTransparency = 0.4,
+    BorderSizePixel = 0,
+    Text = "",
+    Parent = AgentTitleBar,
+    ZIndex = 6
+})
+corner(6, AgentSessionsButton)
+do
+    local AgentSessionsIcon = GetIcon("message-square", UDim2.new(0, 15, 0, 15), theme.textDim)
+    if AgentSessionsIcon then
+        AgentSessionsIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+        AgentSessionsIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+        AgentSessionsIcon.Parent = AgentSessionsButton
+    else
+        create("TextLabel", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Text = "💬",
+            TextColor3 = theme.textDim or Color3.fromRGB(150, 160, 184),
+            Font = Enum.Font.SourceSans,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            Parent = AgentSessionsButton,
+        })
+    end
 end
 
 
@@ -7939,6 +8013,62 @@ create("TextLabel", {
 
 
 
+-- ===== 发送管线：忙碌 / 停止 / 队列 =====
+AgentSendQueue = {}
+AgentBusy = false
+AgentAbortFlag = false
+AgentQuickHandlers = {}
+
+AgentUpdateSendBtn = function()
+    pcall(function()
+        local lbl = AgentSendButton:FindFirstChildOfClass("TextLabel")
+        if not lbl then return end
+        if AgentBusy then
+            lbl.Text = "⏹ 停止"
+        else
+            lbl.Text = "发送"
+        end
+    end)
+end
+
+AgentQuickDefs = {
+    { key = "Regen", text = "↻ 重新生成" },
+    { key = "Rollback", text = "⏪ 回滚" },
+    { key = "Edit", text = "✎ 改问题" },
+    { key = "Export", text = "⤓ 导出" },
+}
+AgentQuickBar = create("Frame", {
+    Name = "QuickBar",
+    Size = UDim2.new(1, -166, 0, 26),
+    Position = UDim2.new(0, 150, 1, -86),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Parent = AgentMainFrame,
+    ZIndex = 4
+})
+for i, d in ipairs(AgentQuickDefs) do
+    local b = create("TextButton", {
+        Name = "Quick_" .. d.key,
+        Size = UDim2.new(1 / 4, -4, 1, 0),
+        Position = UDim2.new((i - 1) / 4, 2, 0, 0),
+        BackgroundColor3 = theme.surfaceLight,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Text = d.text,
+        TextColor3 = theme.textDim,
+        Font = Enum.Font.SourceSans,
+        TextSize = 12,
+        Parent = AgentQuickBar,
+        ZIndex = 5
+    })
+    corner(8, b)
+    b.MouseButton1Click:Connect(function()
+        local f = AgentQuickHandlers[d.key]
+        if type(f) == "function" then f() end
+    end)
+end
+
+
 AgentDeepThinkingEnabled = not AgentLocalAIConfig.thinkingDisabled
 
 local AgentThinkPill = create("TextButton", {
@@ -8025,8 +8155,8 @@ end)
 
 local AgentManageFrame = create("ScrollingFrame", {
     Name = "ManageFrame",
-    Size = UDim2.new(1, -20, 1, -44),
-    Position = UDim2.new(0, 10, 0, 34),
+    Size = UDim2.new(1, -20, 1, -80),
+    Position = UDim2.new(0, 10, 0, 70),
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
     ScrollBarThickness = 4,
@@ -8057,6 +8187,82 @@ AgentManageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(functi
     end
 end)
 
+AgentSessionShown = 30
+AgentSearchBar = create("Frame", {
+    Name = "SearchBar",
+    Size = UDim2.new(1, -20, 0, 30),
+    Position = UDim2.new(0, 10, 0, 34),
+    BackgroundColor3 = theme.surface,
+    BackgroundTransparency = 0.15,
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = AgentMainFrame,
+    ZIndex = 4
+})
+corner(10, AgentSearchBar)
+pcall(function() stroke(theme.border, 1, AgentSearchBar) end)
+AgentSearchBox = create("TextBox", {
+    Name = "SearchBox",
+    Size = UDim2.new(1, -264, 1, -8),
+    Position = UDim2.new(0, 6, 0, 4),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    TextColor3 = theme.text,
+    PlaceholderText = "搜索会话标题/内容...",
+    PlaceholderColor3 = theme.textDim,
+    Font = Enum.Font.SourceSans,
+    TextSize = 13,
+    ClearTextOnFocus = false,
+    Text = "",
+    Parent = AgentSearchBar,
+    ZIndex = 5
+})
+create("UIPadding", { PaddingLeft = UDim.new(0, 8) }).Parent = AgentSearchBox
+AgentNewSessionBtn = create("TextButton", {
+    Name = "NewSessionBtn",
+    Size = UDim2.new(0, 70, 0, 22),
+    Position = UDim2.new(1, -78, 0.5, -11),
+    BackgroundColor3 = theme.accent,
+    Text = "新会话",
+    TextColor3 = Color3.new(1, 1, 1),
+    Font = Enum.Font.SourceSansBold,
+    TextSize = 13,
+    BorderSizePixel = 0,
+    ZIndex = 5,
+    Parent = AgentSearchBar
+})
+corner(8, AgentNewSessionBtn)
+AgentProfileSaveBtn = create("TextButton", {
+    Name = "ProfileSaveBtn",
+    Size = UDim2.new(0, 52, 0, 22),
+    Position = UDim2.new(1, -136, 0.5, -11),
+    BackgroundColor3 = theme.surfaceLight,
+    Text = "保预设",
+    TextColor3 = theme.textDim,
+    Font = Enum.Font.SourceSans,
+    TextSize = 12,
+    BorderSizePixel = 0,
+    ZIndex = 5,
+    Parent = AgentSearchBar
+})
+corner(8, AgentProfileSaveBtn)
+AgentProfileNextBtn = create("TextButton", {
+    Name = "ProfileNextBtn",
+    Size = UDim2.new(0, 52, 0, 22),
+    Position = UDim2.new(1, -192, 0.5, -11),
+    BackgroundColor3 = theme.surfaceLight,
+    Text = "切预设",
+    TextColor3 = theme.textDim,
+    Font = Enum.Font.SourceSans,
+    TextSize = 12,
+    BorderSizePixel = 0,
+    ZIndex = 5,
+    Parent = AgentSearchBar
+})
+corner(8, AgentProfileNextBtn)
+AgentProfileSaveBtn.MouseButton1Click:Connect(function() pcall(AgentProfilesSave) end)
+AgentProfileNextBtn.MouseButton1Click:Connect(function() pcall(AgentProfilesApplyNext) end)
+
 
 local AgentRefreshConversationList
 local AgentSetManageMode
@@ -8077,12 +8283,213 @@ local function AgentLoadConversationEntry(entry)
 end
 
 
+function AgentSessionClearChatUI()
+    for _, child in ipairs(AgentMessageFrame:GetChildren()) do
+        if child:IsA("Frame") and child.Name == "MessageContainer" then child:Destroy() end
+    end
+end
+
+function AgentSessionIsCurrentFile(file)
+    local cur = AgentCurrentSession.sessionFile
+    if not cur or not file then return false end
+    local a = cur:match("([^/\\]+)$") or ""
+    local b = file:match("([^/\\]+)$") or ""
+    return a ~= "" and a == b
+end
+
+function AgentSessionNewFilePath()
+    local ts = tostring(os.time())
+    AgentCurrentSession.sessionFile = "DeltaUI/Agent/Chat/对话_" .. tostring(game.PlaceId or 0) .. "/session_" .. ts .. ".chat"
+    AgentCurrentSession.sessionKey = "session_" .. ts
+    AgentCurrentSession.sessionTime = os.time()
+end
+
+function AgentSessionDeleteEntry(entry)
+    pcall(delfile, entry.file)
+    if AgentSessionIsCurrentFile(entry.file) then
+        AgentChatMemory.conversationHistory = {}
+        AgentSessionNewFilePath()
+        AgentCurrentSession.sessionTitle = nil
+        AgentCurrentSession.pinned = false
+        AgentCurrentSession.isFirstRound = true
+        AgentSessionClearChatUI()
+    end
+end
+
+function AgentSessionTogglePin(entry)
+    local data = AgentReadChatFile(entry.file)
+    if not data then return end
+    data.metadata = data.metadata or {}
+    local np = not (data.metadata.pinned and true or false)
+    data.metadata.pinned = np
+    local okE, s = pcall(function() return svc.HttpService:JSONEncode(data) end)
+    if okE and s then pcall(writefile, entry.file, s) end
+    entry.pinned = np
+    if AgentSessionIsCurrentFile(entry.file) then AgentCurrentSession.pinned = np end
+end
+
+function AgentSessionRenameFile(entry, newTitle)
+    local data = AgentReadChatFile(entry.file)
+    if not data then return end
+    data.metadata = data.metadata or {}
+    data.metadata.title = newTitle
+    local okE, s = pcall(function() return svc.HttpService:JSONEncode(data) end)
+    if not okE or not s then return end
+    local folderPath = entry.path or ("DeltaUI/Agent/Chat/对话_" .. tostring(game.PlaceId or 0))
+    local safe = tostring(newTitle):gsub("[/\\:*?\"<>|\r\n\t ]+", "_"):gsub("^_+", ""):gsub("_+$", "")
+    if safe == "" then safe = "对话" end
+    if #safe > 40 then safe = safe:sub(1, 40) end
+    local newPath = folderPath .. "/" .. safe .. ".chat"
+    local pathExists = (type(isfile) == "function") and isfile(newPath) or false
+    if newPath ~= entry.file and pathExists then
+        newPath = folderPath .. "/" .. safe .. "_" .. tostring(os.time()) .. ".chat"
+    end
+    local okW = pcall(writefile, newPath, s)
+    if not okW then return end
+    local oldName = entry.file:match("([^/\\]+)$") or entry.file
+    local newName = newPath:match("([^/\\]+)$") or newPath
+    if newName ~= oldName then pcall(delfile, entry.file) end
+    if AgentSessionIsCurrentFile(entry.file) then
+        AgentCurrentSession.sessionFile = newPath
+        AgentCurrentSession.sessionKey = safe
+        AgentCurrentSession.sessionTitle = newTitle
+    end
+end
+
+function AgentSessionRenamePrompt(entry)
+    for _, c in ipairs(AgentMainFrame:GetChildren()) do
+        if c.Name == "RenameSessionCard" then c:Destroy() end
+    end
+    local scrim = create("Frame", {
+        Name = "RenameSessionCard",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BackgroundTransparency = 0.5,
+        BorderSizePixel = 0,
+        Active = true,
+        Parent = AgentMainFrame,
+        ZIndex = 78
+    })
+    local card = create("Frame", {
+        Name = "RenameSessionCard",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+        Size = UDim2.new(0, 300, 0, 148),
+        BackgroundColor3 = theme.surface,
+        BorderSizePixel = 0,
+        Parent = AgentMainFrame,
+        ZIndex = 79
+    })
+    corner(12, card)
+    pcall(function() stroke(theme.border, 1, card) end)
+    create("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 24),
+        Position = UDim2.new(0, 12, 0, 10),
+        BackgroundTransparency = 1,
+        Text = "重命名会话",
+        TextColor3 = theme.text,
+        Font = Enum.Font.SourceSansBold,
+        TextSize = 15,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = card,
+        ZIndex = 80
+    })
+    local box = create("TextBox", {
+        Size = UDim2.new(1, -24, 0, 30),
+        Position = UDim2.new(0, 12, 0, 40),
+        BackgroundColor3 = theme.surfaceLight,
+        BorderSizePixel = 0,
+        TextColor3 = theme.text,
+        PlaceholderText = "新的会话标题",
+        PlaceholderColor3 = theme.textDim,
+        Font = Enum.Font.SourceSans,
+        TextSize = 14,
+        ClearTextOnFocus = false,
+        Text = tostring(entry.title or ""),
+        Parent = card,
+        ZIndex = 80
+    })
+    corner(8, box)
+    create("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }).Parent = box
+    local cancelBtn = create("TextButton", {
+        Size = UDim2.new(0, 80, 0, 28),
+        Position = UDim2.new(0, 12, 0, 106),
+        BackgroundColor3 = theme.surfaceLight,
+        Text = "取消",
+        TextColor3 = theme.textDim,
+        Font = Enum.Font.SourceSans,
+        TextSize = 13,
+        BorderSizePixel = 0,
+        Parent = card,
+        ZIndex = 80
+    })
+    corner(8, cancelBtn)
+    local okBtn = create("TextButton", {
+        Size = UDim2.new(0, 80, 0, 28),
+        Position = UDim2.new(1, -92, 0, 106),
+        BackgroundColor3 = theme.accent,
+        Text = "确定",
+        TextColor3 = Color3.new(1, 1, 1),
+        Font = Enum.Font.SourceSansBold,
+        TextSize = 13,
+        BorderSizePixel = 0,
+        Parent = card,
+        ZIndex = 80
+    })
+    corner(8, okBtn)
+    local function closeAll()
+        pcall(function() box:ReleaseFocus() end)
+        if scrim and scrim.Parent then scrim:Destroy() end
+        if card and card.Parent then card:Destroy() end
+    end
+    cancelBtn.MouseButton1Click:Connect(closeAll)
+    scrim.MouseButton1Click:Connect(closeAll)
+    okBtn.MouseButton1Click:Connect(function()
+        local nt = tostring(box.Text):gsub("^%s+", ""):gsub("%s+$", "")
+        closeAll()
+        if nt ~= "" and nt ~= entry.title then
+            AgentSessionRenameFile(entry, nt)
+        end
+        AgentRefreshConversationList()
+    end)
+end
+
+function AgentSessionBeginNew()
+    local hist = AgentChatMemory.conversationHistory or {}
+    if #hist > 0 then pcall(AgentSaveChatHistory) end
+    AgentChatMemory.conversationHistory = {}
+    AgentSessionNewFilePath()
+    AgentCurrentSession.sessionTitle = "新对话"
+    AgentCurrentSession.pinned = false
+    AgentCurrentSession.isFirstRound = true
+    AgentSessionClearChatUI()
+    task.spawn(function()
+        task.wait(0.05)
+        pcall(AgentAddMessage, "已开新会话，输入内容即可开始。", false)
+    end)
+end
+
+
 AgentRefreshConversationList = function()
     for _, child in ipairs(AgentManageFrame:GetChildren()) do
-        if child:IsA("Frame") then child:Destroy() end
+        if child:IsA("Frame") or child:IsA("TextButton") then child:Destroy() end
     end
-    local entries = AgentListAllChats()
-    if #entries == 0 then
+    local raw = AgentListAllChats()
+    local q = tostring(AgentSearchBox and AgentSearchBox.Text or "")
+    q = q:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    AgentSessionFiltered = {}
+    for _, e in ipairs(raw) do
+        if q == ""
+            or tostring(e.title or ""):lower():find(q, 1, true)
+            or tostring(e.preview or ""):lower():find(q, 1, true) then
+            AgentSessionFiltered[#AgentSessionFiltered + 1] = e
+        end
+    end
+    local entries = {}
+    for i = 1, math.min(AgentSessionShown or 30, #AgentSessionFiltered) do
+        entries[i] = AgentSessionFiltered[i]
+    end
+    if #AgentSessionFiltered == 0 then
         local empty = create("Frame", {
             Name = "EmptyRow",
             Size = UDim2.new(1, -16, 0, 90),
@@ -8093,7 +8500,7 @@ AgentRefreshConversationList = function()
         create("TextLabel", {
             Size = UDim2.new(1, 0, 1, 0),
             BackgroundTransparency = 1,
-            Text = "暂无已保存的对话",
+            Text = (q ~= "" and "没有找到匹配的会话" or "暂无已保存的对话"),
             TextColor3 = theme.textDim,
             TextSize = 13,
             Font = Enum.Font.SourceSans,
@@ -8121,7 +8528,7 @@ AgentRefreshConversationList = function()
             folderIcon.Parent = row
         end
         local titleLbl = create("TextLabel", {
-            Size = UDim2.new(1, -140, 0, 22),
+            Size = UDim2.new(1, -186, 0, 22),
             Position = UDim2.new(0, 50, 0, 14),
             BackgroundTransparency = 1,
             Text = AgentSafeString(e.title, 26),
@@ -8146,10 +8553,10 @@ AgentRefreshConversationList = function()
             modelStr = " · 模型: " .. tostring(e.model)
         end
         create("TextLabel", {
-            Size = UDim2.new(1, -140, 0, 18),
+            Size = UDim2.new(1, -186, 0, 18),
             Position = UDim2.new(0, 50, 0, 38),
             BackgroundTransparency = 1,
-            Text = timeStr .. (e.count > 0 and (" · " .. e.count .. " 条") or "") .. modelStr,
+            Text = timeStr .. (e.count > 0 and (" · " .. e.count .. " 条") or "") .. modelStr .. (e.preview and e.preview ~= "" and (" · " .. e.preview) or ""),
             TextColor3 = theme.textDim,
             TextSize = 11,
             Font = Enum.Font.SourceSans,
@@ -8172,7 +8579,7 @@ AgentRefreshConversationList = function()
         local delIcon = GetIcon("trash-2", UDim2.new(0, 16, 0, 16))
         if delIcon then delIcon.AnchorPoint = Vector2.new(0.5, 0.5); delIcon.Position = UDim2.new(0.5, 0, 0.5, 0); delIcon.Parent = deleteBtn end
         deleteBtn.MouseButton1Click:Connect(function()
-            pcall(delfile, e.file)
+            AgentSessionDeleteEntry(e)
             AgentRefreshConversationList()
         end)
 
@@ -8191,8 +8598,75 @@ AgentRefreshConversationList = function()
         local loadIcon = GetIcon("database-arrow-down", UDim2.new(0, 16, 0, 16))
         if loadIcon then loadIcon.AnchorPoint = Vector2.new(0.5, 0.5); loadIcon.Position = UDim2.new(0.5, 0, 0.5, 0); loadIcon.Parent = loadBtn end
         loadBtn.MouseButton1Click:Connect(function()
+            local curName = AgentCurrentSession.sessionFile and (tostring(AgentCurrentSession.sessionFile):match("([^/\\]+)$") or "") or ""
+            if curName ~= "" and curName == (tostring(e.file):match("([^/\\]+)$") or "") then
+                AgentSetManageMode(false)
+                return
+            end
             AgentLoadConversationEntry(e)
             AgentSetManageMode(false)
+        end)
+
+        local renameBtn = create("TextButton", {
+            Size = UDim2.new(0, 28, 0, 28),
+            Position = UDim2.new(1, -110, 0.5, -14),
+            BackgroundColor3 = theme.surfaceLight,
+            BackgroundTransparency = 0.3,
+            BorderSizePixel = 0,
+            Text = "✎",
+            TextColor3 = theme.textDim,
+            Font = Enum.Font.SourceSans,
+            TextSize = 14,
+            ZIndex = 5,
+            Parent = row
+        })
+        corner(8, renameBtn)
+        renameBtn.MouseButton1Click:Connect(function()
+            AgentSessionRenamePrompt(e)
+        end)
+
+        local pinBtn = create("TextButton", {
+            Size = UDim2.new(0, 28, 0, 28),
+            Position = UDim2.new(1, -146, 0.5, -14),
+            BackgroundColor3 = theme.surfaceLight,
+            BackgroundTransparency = 0.3,
+            BorderSizePixel = 0,
+            Text = "",
+            ZIndex = 5,
+            Parent = row
+        })
+        corner(8, pinBtn)
+        create("TextLabel", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Text = "★",
+            TextSize = 15,
+            TextColor3 = e.pinned and Color3.fromRGB(251, 191, 36) or theme.textDim,
+            Font = Enum.Font.SourceSans,
+            Parent = pinBtn
+        })
+        pinBtn.MouseButton1Click:Connect(function()
+            AgentSessionTogglePin(e)
+            AgentRefreshConversationList()
+        end)
+    end
+    if (AgentSessionShown or 30) < #AgentSessionFiltered then
+        local more = create("TextButton", {
+            Name = "MoreRow",
+            Size = UDim2.new(1, -6, 0, 34),
+            BackgroundColor3 = theme.surfaceLight,
+            BackgroundTransparency = 0.35,
+            BorderSizePixel = 0,
+            Text = "加载更多（还有 " .. tostring(#AgentSessionFiltered - (AgentSessionShown or 30)) .. " 个）",
+            TextColor3 = theme.textDim,
+            Font = Enum.Font.SourceSans,
+            TextSize = 13,
+            Parent = AgentManageFrame
+        })
+        corner(10, more)
+        more.MouseButton1Click:Connect(function()
+            AgentSessionShown = (AgentSessionShown or 30) + 30
+            AgentRefreshConversationList()
         end)
     end
 end
@@ -8204,12 +8678,34 @@ AgentSetManageMode = function(on)
     AgentMessageFrame.Visible = not on
     AgentInputFrame.Visible = not on
     if AgentThinkPill then AgentThinkPill.Visible = not on end
-    if AgentSettingsButton then
-        AgentSettingsButton.BackgroundColor3 = on and theme.accent or theme.surfaceLight
+    if AgentQuickBar then AgentQuickBar.Visible = not on end
+    if AgentSearchBar then AgentSearchBar.Visible = on end
+    if AgentSessionsButton then
+        AgentSessionsButton.BackgroundColor3 = on and theme.accent or theme.surfaceLight
     end
     AgentTitleLabel.Text = on and "对话管理" or "AgentLess"
-    if on then AgentRefreshConversationList() end
+    if on then
+        AgentSessionShown = 30
+        if AgentSearchBox then AgentSearchBox.Text = "" end
+        AgentRefreshConversationList()
+    end
 end
+
+pcall(function()
+    AgentSessionsButton.MouseButton1Click:Connect(function()
+        pcall(function() AgentSetManageMode(not AgentManageMode) end)
+    end)
+    AgentSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        if AgentManageMode then
+            AgentSessionShown = 30
+            AgentRefreshConversationList()
+        end
+    end)
+    AgentNewSessionBtn.MouseButton1Click:Connect(function()
+        pcall(AgentSessionBeginNew)
+        pcall(function() AgentSetManageMode(false) end)
+    end)
+end)
 
 
 
@@ -8475,6 +8971,173 @@ function AgentSplitReply(reply)
     return parts, hasCode
 end
 
+-- ===== 代码 diff 视图：AI 输出的代码块有改动时，一键逐行对比（+绿/-红） =====
+local AgentLastCodeForDiff = nil
+
+local function AgentExtractCode(text)
+    local s = tostring(text or "")
+    if not s:find("```", 1, true) then return nil end
+    local parts = {}
+    local pos = 1
+    while true do
+        local b = s:find("```", pos, true)
+        if not b then break end
+        local bEnd = s:find("\n", b + 3, true)
+        if not bEnd then break end
+        local e = s:find("```", bEnd + 1, true)
+        if not e then break end
+        parts[#parts + 1] = (s:sub(bEnd + 1, e - 1):gsub("%s+$", ""))
+        pos = e + 3
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, "\n")
+end
+
+local function AgentSplitLines(s)
+    local out = {}
+    s = tostring(s or "")
+    if s == "" then return out end
+    for line in (s .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = line end
+    return out
+end
+
+-- LCS 逐行 diff；返回 {{t="add"/"del"/"ctx", s=line},...}；超过 160 行返回 nil（上层降级）
+local function AgentLineDiff(oldT, newT)
+    local a, b = AgentSplitLines(oldT), AgentSplitLines(newT)
+    local n, m = #a, #b
+    if n == 0 and m == 0 then return {} end
+    if n > 160 or m > 160 then return nil end
+    local dp = {}
+    for i = 0, n do dp[i] = {} end
+    for i = n, 0, -1 do
+        for j = m, 0, -1 do
+            if i == n or j == m then dp[i][j] = 0
+            elseif a[i + 1] == b[j + 1] then dp[i][j] = dp[i + 1][j + 1] + 1
+            else
+                local x, y = dp[i + 1][j], dp[i][j + 1]
+                dp[i][j] = (x > y) and x or y
+            end
+        end
+    end
+    local ops = {}
+    local i, j = 0, 0
+    while i < n and j < m do
+        if a[i + 1] == b[j + 1] then
+            ops[#ops + 1] = { t = "ctx", s = a[i + 1] }; i = i + 1; j = j + 1
+        elseif (dp[i + 1][j] or 0) >= (dp[i][j + 1] or 0) then
+            ops[#ops + 1] = { t = "del", s = a[i + 1] }; i = i + 1
+        else
+            ops[#ops + 1] = { t = "add", s = b[j + 1] }; j = j + 1
+        end
+    end
+    while i < n do ops[#ops + 1] = { t = "del", s = a[i + 1] }; i = i + 1 end
+    while j < m do ops[#ops + 1] = { t = "add", s = b[j + 1] }; j = j + 1 end
+    return ops
+end
+
+AgentShowCodeDiff = function(oldCode, newCode)
+    pcall(function()
+        for _, c in ipairs(AgentMainFrame:GetChildren()) do
+            if c.Name == "DiffModal" then c:Destroy() end
+        end
+        local ops = AgentLineDiff(oldCode, newCode)
+        local addN, delN = 0, 0
+        if ops then
+            for _, o in ipairs(ops) do
+                if o.t == "add" then addN = addN + 1 elseif o.t == "del" then delN = delN + 1 end
+            end
+        end
+        local scrim = create("Frame", {
+            Name = "DiffModal",
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+            BackgroundTransparency = 0.45,
+            BorderSizePixel = 0,
+            ZIndex = 60,
+            Parent = AgentMainFrame
+        })
+        local card = create("Frame", {
+            Name = "DiffCard",
+            Size = UDim2.new(0.88, 0, 0.82, 0),
+            Position = UDim2.new(0.06, 0, 0.09, 0),
+            BackgroundColor3 = theme.surface,
+            BorderSizePixel = 0,
+            ZIndex = 61,
+            Parent = scrim
+        })
+        corner(theme.radiusLg or 10, card)
+        create("TextLabel", {
+            Name = "DiffTitle",
+            Size = UDim2.new(1, -70, 0, 34),
+            Position = UDim2.new(0, 14, 0, 4),
+            BackgroundTransparency = 1,
+            Text = (ops and ("代码对比（+" .. addN .. " / -" .. delN .. "）")) or "代码变更（改动行数过多，仅列新版）",
+            TextColor3 = theme.text,
+            Font = Enum.Font.SourceSansBold,
+            TextSize = 14,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            ZIndex = 62,
+            Parent = card
+        })
+        local closeBtn = create("TextButton", {
+            Name = "DiffClose",
+            Size = UDim2.new(0, 48, 0, 28),
+            Position = UDim2.new(1, -60, 0, 6),
+            BackgroundTransparency = 1,
+            Text = "✕ 关闭",
+            TextColor3 = theme.accent,
+            Font = Enum.Font.SourceSansBold,
+            TextSize = 12,
+            ZIndex = 62,
+            Parent = card
+        })
+        closeBtn.MouseButton1Click:Connect(function()
+            pcall(function() scrim:Destroy() end)
+        end)
+        local sv = create("ScrollingFrame", {
+            Name = "DiffList",
+            Size = UDim2.new(1, -20, 1, -52),
+            Position = UDim2.new(0, 10, 0, 44),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 4,
+            ZIndex = 62,
+            Parent = card
+        })
+        create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = sv })
+        local function addRow(order, txt, col)
+            create("TextLabel", {
+                BackgroundTransparency = 1,
+                Text = txt,
+                TextColor3 = col,
+                Font = Enum.Font.Code,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Size = UDim2.new(1, -14, 0, 18),
+                LayoutOrder = order,
+                ZIndex = 63,
+                Parent = sv
+            })
+        end
+        if not ops then
+            local b2 = AgentSplitLines(newCode)
+            local cap2 = math.min(320, #b2)
+            for k = 1, cap2 do addRow(k, "+ " .. b2[k], Color3.fromRGB(96, 214, 130)) end
+            pcall(function() sv.CanvasSize = UDim2.new(0, 0, 0, (cap2 + 2) * 18) end)
+        else
+            local cap = math.min(#ops, 400)
+            for k = 1, cap do
+                local o = ops[k]
+                if o.t == "add" then addRow(k, "+ " .. o.s, Color3.fromRGB(96, 214, 130))
+                elseif o.t == "del" then addRow(k, "- " .. o.s, Color3.fromRGB(232, 112, 112))
+                else addRow(k, "  " .. o.s, theme.textDim) end
+            end
+            if #ops > cap then addRow(cap + 1, "… 其余 " .. (#ops - cap) .. " 行省略", theme.textDim) end
+            pcall(function() sv.CanvasSize = UDim2.new(0, 0, 0, (cap + (ops and #ops > cap and 1 or 0) + 2) * 18) end)
+        end
+    end)
+end
+
 function AgentAddMessage(text, isUser, stats, noAvatar)
     local container, bubble = AgentCreateMessageContainer(text, isUser, nil, noAvatar)
     local label = create("TextLabel", {
@@ -8528,7 +9191,116 @@ function AgentAddMessage(text, isUser, stats, noAvatar)
         })
     end
 
+    if not isUser and #tostring(text or "") >= 60 then
+        local copyRaw = tostring(text)
+        local copyBtn = create("TextButton", {
+            Name = "CopyBtn",
+            Size = UDim2.new(0, 36, 0, 18),
+            Position = UDim2.new(1, -40, 0, 3),
+            BackgroundTransparency = 1,
+            Text = "复制",
+            TextColor3 = Color3.fromRGB(140, 150, 170),
+            Font = Enum.Font.SourceSans,
+            TextSize = 10,
+            ZIndex = 6,
+            Parent = bubble
+        })
+        copyBtn.MouseButton1Click:Connect(function()
+            if setclipboard then
+                pcall(setclipboard, copyRaw)
+                copyBtn.Text = "已复制"
+                task.delay(1.2, function() pcall(function() copyBtn.Text = "复制" end) end)
+            else
+                pcall(function() ShowNotification("剪贴板 API 不可用", 1.5) end)
+            end
+        end)
+    end
+
+    -- diff 视图角标：本轮 AI 代码块与上一段不同才显示
+    if not isUser then
+        local newCode = AgentExtractCode(text)
+        if newCode then
+            local cfgD = (AgentReadCfg and AgentReadCfg()) or {}
+            local prevCode = AgentLastCodeForDiff
+            if cfgD.diffView ~= false and prevCode and prevCode ~= newCode then
+                local diffBtn = create("TextButton", {
+                    Name = "DiffBtn",
+                    Size = UDim2.new(0, 46, 0, 18),
+                    Position = UDim2.new(1, -84, 0, 3),
+                    BackgroundTransparency = 1,
+                    Text = "⇄ 对比",
+                    TextColor3 = Color3.fromRGB(150, 170, 210),
+                    Font = Enum.Font.SourceSans,
+                    TextSize = 10,
+                    ZIndex = 6,
+                    Parent = bubble
+                })
+                diffBtn.MouseButton1Click:Connect(function()
+                    AgentShowCodeDiff(prevCode, newCode)
+                end)
+            end
+            AgentLastCodeForDiff = newCode
+        end
+    end
+
     AgentAttachLongPress(bubble, text, isUser)
+    AgentFinalizeMessage(container, isUser)
+    return container
+end
+
+AgentAddCollapsibleMessage = function(text, isUser, stats)
+    local full = tostring(text or "")
+    if #full <= 1400 then return AgentAddMessage(full, isUser, stats) end
+    local head = full:sub(1, 900)
+    local container, bubble = AgentCreateMessageContainer(full, isUser, nil, nil)
+    local label = create("TextLabel", {
+        Name = "TextLabel",
+        BackgroundTransparency = 1,
+        Text = AgentRenderAI(head) .. "\n……",
+        TextColor3 = theme.text,
+        Font = Enum.Font.SourceSans,
+        TextSize = AgentMsgTextSize(),
+        TextWrapped = true,
+        RichText = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        AutomaticSize = Enum.AutomaticSize.XY,
+        Size = UDim2.new(0, 0, 0, 0),
+        Parent = bubble,
+        ZIndex = 4
+    })
+    create("UIPadding", {
+        PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12),
+        PaddingTop = UDim.new(0, (stats and 14) or 8),
+        PaddingBottom = UDim.new(0, 8),
+        Parent = label
+    })
+    local expanded = false
+    local btn = create("TextButton", {
+        Name = "ExpandBtn",
+        Size = UDim2.new(0, 92, 0, 20),
+        Position = UDim2.new(1, -98, 1, -24),
+        BackgroundTransparency = 1,
+        Text = "展开全部",
+        TextColor3 = theme.accent,
+        Font = Enum.Font.SourceSansBold,
+        TextSize = 11,
+        ZIndex = 6,
+        Parent = bubble
+    })
+    btn.MouseButton1Click:Connect(function()
+        expanded = not expanded
+        if expanded then
+            label.Text = AgentRenderAI(full)
+            btn.Text = "收起"
+        else
+            label.Text = AgentRenderAI(head) .. "\n……"
+            btn.Text = "展开全部"
+        end
+        pcall(AgentFinalizeMessage, container, isUser)
+    end)
+    AgentAttachLongPress(bubble, full, isUser)
     AgentFinalizeMessage(container, isUser)
     return container
 end
@@ -9442,12 +10214,24 @@ AgentSendMessage = function()
 
     
 
-        AgentResetMetrics()
-    AgentStartTiming()
-    AgentTotalTokens = 0  
-
     AgentInputBox.Text = ""
+
+    if AgentBusy then
+        table.insert(AgentSendQueue, text)
+        pcall(function() ShowNotification("已排队：第 " .. #AgentSendQueue .. " 条（点发送按钮可停止当前）", 2.4) end)
+        return
+    end
+    AgentRunTurn(text, false)
+end
+
+function AgentRunTurn(text, skipUser)
+    AgentBusy = true
+    AgentAbortFlag = false
+    AgentUpdateSendBtn()
     AgentAddMessage(text, true)
+    AgentResetMetrics()
+    AgentStartTiming()
+    AgentTotalTokens = 0
 
         if AgentCurrentSession.isFirstRound then
         local title = AgentGenerateTitle(text)
@@ -9460,11 +10244,13 @@ AgentSendMessage = function()
         if not AgentChatMemory.conversationHistory then
         AgentChatMemory.conversationHistory = {}
     end
-    table.insert(AgentChatMemory.conversationHistory, {
-        role = "user",
-        content = text,
-        timestamp = os.time()
-    })
+    if not skipUser then
+        table.insert(AgentChatMemory.conversationHistory, {
+            role = "user",
+            content = text,
+            timestamp = os.time()
+        })
+    end
 
         local maxHist = tonumber(AgentLocalAIConfig.maxHistoryMessages) or 20
         if #AgentChatMemory.conversationHistory > maxHist then
@@ -9476,13 +10262,19 @@ AgentSendMessage = function()
         AgentShowThinkingBubble()
 
         local okReply, reply = pcall(AgentGenerateResponse, text, _aWAuthZx9K7)
-        if not okReply or not reply or reply == "" then
+        if AgentAbortFlag then
+            reply = nil
+            AgentRemoveThinkingBubble()
+            pcall(function() ShowNotification("已停止，本轮回复未采纳", 1.8) end)
+        elseif not okReply or not reply or reply == "" then
             local errFallbacks = {
                 "抱歉，处理时出现了问题，请稍后重试。",
                 "出了点小状况，换个方式再试试？",
                 "处理遇到异常，请重试或换个说法。",
             }
-            reply = errFallbacks[math.random(#errFallbacks)]
+            reply = "❌ 本轮回复失败：" .. errFallbacks[math.random(#errFallbacks)]
+        elseif type(reply) == "string" and reply:find("^抱歉，当前无法连接") then
+            reply = "⚠️ " .. reply
         end
 
         if reply then
@@ -9524,6 +10316,37 @@ AgentSendMessage = function()
                             AgentSaveChatHistory()
             AgentSaveMemory(text, tostring(reply))
 
+            pcall(function()
+                if AgentReadCfg().summaryCompress ~= false then
+                    local histD = AgentChatMemory.conversationHistory or {}
+                    local recentN = tonumber(AgentReadCfg().maxContextMessages) or 12
+                    local skippedN = #histD - recentN
+                    local since = tonumber(AgentCurrentSession.digestMsgCount) or 0
+                    if skippedN > 0 and (#histD - since) >= 8 and not AgentCurrentSession.digestBusy then
+                        AgentCurrentSession.digestBusy = true
+                        AgentSafeSpawn(function()
+                            local old = {}
+                            for i = 1, skippedN do
+                                local m = histD[i]
+                                if type(m) == "table" then
+                                    old[#old + 1] = ((m.role == "user") and "我: " or "AI: ") .. AgentSafeString(m.content, 260)
+                                end
+                            end
+                            local okD, sum = pcall(AgentCallLLM, {
+                                {role = "system", content = "把旧对话压缩成前情摘要，只输出5行，每行分别以【目标】【进展】【已定事实】【待定】【关键内容】开头，信息不足写\u{201C}无\u{201D}。不要多余解释。"},
+                                {role = "user", content = table.concat(old, "\n")}
+                            })
+                            AgentCurrentSession.digestBusy = false
+                            if okD and type(sum) == "string" and #sum > 8 and not sum:find("^抱歉") then
+                                AgentCurrentSession.digest = sum
+                                AgentCurrentSession.digestMsgCount = #histD
+                                pcall(AgentSaveChatHistory)
+                            end
+                        end)
+                    end
+                end
+            end)
+
             
 
             if type(reply) == "table" and reply.__type == "decompile" then
@@ -9536,7 +10359,9 @@ AgentSendMessage = function()
                 local noStreamNow = (cfgS.noStream == true) or (cfgS.streamOutput == false)
                 local usedCode = AgentRenderMessageWithCode(replyStr, statsText)
                 if not usedCode then
-                    if noStreamNow then
+                    if #replyStr > 1400 then
+                        AgentAddCollapsibleMessage(replyStr, false, statsText)
+                    elseif noStreamNow then
                         AgentAddMessage(replyStr, false, statsText)
                     else
                         AgentTypewriteMessage(replyStr, false, statsText)
@@ -9544,14 +10369,170 @@ AgentSendMessage = function()
                 end
             end
         end
+        AgentBusy = false
+        AgentAbortFlag = false
+        AgentUpdateSendBtn()
+        if #AgentSendQueue > 0 then
+            local nextText = table.remove(AgentSendQueue, 1)
+            task.wait(0.15)
+            AgentRunTurn(nextText, false)
+        end
     end)
 end
 end
 
-AgentSendButton.MouseButton1Click:Connect(AgentSendMessage)
+AgentSendButton.MouseButton1Click:Connect(function()
+    if AgentBusy then
+        AgentAbortFlag = true
+        pcall(function() ShowNotification("正在停止本轮…", 1.6) end)
+        return
+    end
+    AgentSendMessage()
+end)
 AgentInputBox.FocusLost:Connect(function(enterPressed)
     if enterPressed then AgentSendMessage() end
 end)
+
+function AgentRerenderChat(maxCount)
+    for _, child in ipairs(AgentMessageFrame:GetChildren()) do
+        if child:IsA("Frame") and child.Name == "MessageContainer" then child:Destroy() end
+    end
+    local hist = AgentChatMemory.conversationHistory or {}
+    local n = tonumber(maxCount) or 40
+    local startI = 1
+    if #hist > n then startI = #hist - n + 1 end
+    for i = startI, #hist do
+        AgentAddMessage(tostring(hist[i].content or ""), hist[i].role == "user")
+    end
+end
+
+AgentQuickHandlers.Regen = function()
+    if AgentBusy then
+        AgentAbortFlag = true
+        pcall(function() ShowNotification("正在停止本轮…", 1.6) end)
+        return
+    end
+    local hist = AgentChatMemory.conversationHistory or {}
+    if hist[#hist] and hist[#hist].role == "assistant" then table.remove(hist) end
+    local lastUser = nil
+    for i = #hist, 1, -1 do
+        if hist[i].role == "user" then
+            lastUser = tostring(hist[i].content or "")
+            break
+        end
+    end
+    if not lastUser or lastUser == "" then
+        pcall(function() ShowNotification("没有可重新生成的问题", 1.5) end)
+        return
+    end
+    AgentRerenderChat(40)
+    AgentRunTurn(lastUser, true)
+end
+
+AgentQuickHandlers.Rollback = function()
+    if AgentBusy then
+        AgentAbortFlag = true
+        pcall(function() ShowNotification("正在停止本轮…", 1.6) end)
+        return
+    end
+    local hist = AgentChatMemory.conversationHistory or {}
+    if #hist == 0 then
+        pcall(function() ShowNotification("没有可回滚的消息", 1.5) end)
+        return
+    end
+    if hist[#hist] and hist[#hist].role == "assistant" then table.remove(hist) end
+    if hist[#hist] and hist[#hist].role == "user" then table.remove(hist) end
+    AgentRerenderChat(40)
+    pcall(AgentSaveChatHistory)
+    pcall(function() ShowNotification("已回滚上一轮问答", 1.6) end)
+end
+
+AgentQuickHandlers.Edit = function()
+    if AgentBusy then
+        AgentAbortFlag = true
+        pcall(function() ShowNotification("正在停止本轮…", 1.6) end)
+        return
+    end
+    local hist = AgentChatMemory.conversationHistory or {}
+    local removedUser = nil
+    if hist[#hist] and hist[#hist].role == "assistant" then table.remove(hist) end
+    local last = hist[#hist]
+    if last and last.role == "user" then
+        removedUser = table.remove(hist)
+    end
+    if not removedUser then
+        pcall(function() ShowNotification("最后一条不是你的提问，无法改问题", 1.8) end)
+        return
+    end
+    AgentRerenderChat(40)
+    pcall(AgentSaveChatHistory)
+    AgentInputBox.Text = tostring(removedUser.content or "")
+    pcall(function() AgentInputBox:CaptureFocus() end)
+end
+
+AgentQuickHandlers.Export = function()
+    local hist = AgentChatMemory.conversationHistory or {}
+    if #hist == 0 then
+        pcall(function() ShowNotification("当前会话还是空的", 1.5) end)
+        return
+    end
+    local dir = "DeltaUI/Agent/Chat/对话_" .. tostring(game.PlaceId or 0)
+    local name = tostring(AgentCurrentSession.sessionTitle or "新对话"):gsub("[/\\:*?\"<>|\r\n\t ]+", "_")
+    if #name > 24 then name = name:sub(1, 24) end
+    local path = dir .. "/export_" .. name .. "_" .. tostring(os.time()) .. ".md"
+    local lines = {"# " .. tostring(AgentCurrentSession.sessionTitle or "新对话"), ""}
+    for _, m in ipairs(hist) do
+        if m.role == "user" then
+            lines[#lines + 1] = "**我：** " .. tostring(m.content or "")
+            lines[#lines + 1] = ""
+        elseif m.role == "assistant" then
+            lines[#lines + 1] = "**AI" .. (m.modelLabel and ("（" .. tostring(m.modelLabel) .. "）") or "") .. "：** " .. tostring(m.content or "")
+            lines[#lines + 1] = ""
+        end
+    end
+    local okC, s = pcall(table.concat, lines, "\n")
+    if not okC or not s then return end
+    local okW = pcall(writefile, path, s)
+    if not okW then
+        pcall(function() ShowNotification("导出失败：writefile 不可用", 1.8) end)
+        return
+    end
+    if setclipboard then pcall(setclipboard, s) end
+    pcall(function() ShowNotification("已导出 " .. path .. (setclipboard and "（全文已复制）" or ""), 2.6) end)
+end
+
+function AgentProfilesSave()
+    local c = AgentReadCfg()
+    local list = (type(c.apiProfiles) == "table" and c.apiProfiles) or {}
+    list[#list + 1] = {
+        name = "预设" .. tostring(#list + 1),
+        endpoint = c.endpoint,
+        model = c.model,
+        activeModel = c.activeModel,
+        apiKey = c.apiKey,
+    }
+    c.apiProfiles = list
+    pcall(saveConfig, c)
+    pcall(function() ShowNotification("已保存 " .. list[#list].name .. "（端点+模型+Key）", 2) end)
+end
+
+function AgentProfilesApplyNext()
+    local c = AgentReadCfg()
+    local list = (type(c.apiProfiles) == "table" and c.apiProfiles) or {}
+    if #list == 0 then
+        pcall(function() ShowNotification("还没有 API 预设，先点「保预设」", 2.2) end)
+        return
+    end
+    AgentProfileIdx = ((tonumber(AgentProfileIdx) or 0) % #list) + 1
+    local p = list[AgentProfileIdx]
+    c.endpoint = p.endpoint
+    c.model = p.model
+    c.activeModel = p.activeModel
+    c.apiKey = p.apiKey
+    pcall(saveConfig, c)
+    pcall(AgentApplyModel)
+    pcall(function() ShowNotification("已切到 " .. tostring(p.name) .. "（下一条消息生效）", 2.4) end)
+end
 
 AgentShowScriptResult = function(title, source, lang, noAvatar, forceCard)
     source = tostring(source or "")
@@ -10051,6 +11032,7 @@ local function buildAgentLessSettings(env, G)
             addToggle("break_armor", "breakArmor", true)
             addToggle("auto_attach_log", "autoAttachLog", true)
             addToggle("summary_compress", "summaryCompress", true)
+            addToggle("diff_view", "diffView", true)
             addToggle("big_font", "bigFont", true)
             addToggle("stream_output", "streamOutput", true)
             addToggle("stream_think", "streamThink", true)
