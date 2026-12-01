@@ -2783,10 +2783,10 @@ end
 
 AgentLocalAIConfig = { 
     enabled = true,
-    endpoint = "https://api.deepseek.com/chat/completions",
-    model = "",
+    endpoint = "https://text.pollinations.ai/openai",
+    model = "openai-fast",
 
-    activeModel = "flash",
+    activeModel = "freeai",
     
     isClaude = false,
     
@@ -2841,6 +2841,14 @@ local function AgentMsgTextSize()
 end
 
 local AGENT_PROVIDERS = {
+    freeai = {
+        label = "内置免费AI",
+        endpoint = "https://text.pollinations.ai/openai",
+        apiKey = "",
+        isClaude = false,
+        noThinking = true,
+        defaultModel = "openai-fast",
+    },
     flash = {
         label = "DeepSeek",
         endpoint = "https://api.deepseek.com/chat/completions",
@@ -2913,6 +2921,7 @@ local AGENT_PROVIDERS = {
 
 AgentUI = { objects = {}, presetFrame = nil, presetStatus = nil, presetArea = nil, thinkFrame = nil, currentPresetId = nil }
 AGENT_THINKING_CAPS = {
+    freeai  = {switchable = false},
     flash   = {switchable = false},
     claude  = {switchable = false},
     aiagent = {switchable = false},
@@ -2936,6 +2945,7 @@ function AgentBaseFromEndpoint(endpoint)
     endpoint = endpoint:gsub("/+$", "")
     endpoint = endpoint:gsub("/chat/completions$", ""):gsub("/chat/completions", "")
     endpoint = endpoint:gsub("/messages$", "")
+    endpoint = endpoint:gsub("/openai$", "")
     return endpoint
 end
 
@@ -3197,6 +3207,9 @@ function AgentApplyModel(id)
     
     local cfg = AgentReadCfg()
     local savedSel = (cfg.providerSelectedModel and type(cfg.providerSelectedModel[tostring(id)]) == "string") and cfg.providerSelectedModel[tostring(id)] or ""
+    if savedSel == "" and type(m.defaultModel) == "string" and m.defaultModel ~= "" then
+        savedSel = m.defaultModel
+    end
     AgentLocalAIConfig.model = savedSel
     AgentLocalAIConfig.endpoint = m.endpoint
     AgentLocalAIConfig.apiKey = m.apiKey
@@ -4029,6 +4042,16 @@ function AgentProbeModels()
                 end
             end
         end
+        if type(decoded) == "table" and #names == 0 then
+            for _, m in ipairs(decoded) do
+                if type(m) == "table" then
+                    local mid = m.id or m.name
+                    if mid then names[#names + 1] = tostring(mid) end
+                elseif type(m) == "string" and m ~= "" then
+                    names[#names + 1] = m
+                end
+            end
+        end
         if #names == 0 then
             AgentProbeNotify("模型列表为空或格式不认识")
             return
@@ -4181,6 +4204,9 @@ local function AgentFetchModels(baseUrl, apiKey)
             if type(it) == "table" and type(it.id) == "string" and it.id ~= "" then
                 list[#list + 1] = it.id
                 objMap[it.id] = it
+            elseif type(it) == "table" and type(it.name) == "string" and it.name ~= "" then
+                list[#list + 1] = it.name
+                objMap[it.name] = it
             elseif type(it) == "string" and it ~= "" then
                 list[#list + 1] = it
             end
