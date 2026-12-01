@@ -11275,28 +11275,32 @@ function pageDef.build(frame, helpers)
         pcall(setfenv, chunk, env)
         ok, runErr = pcall(chunk)
     else
-        -- 兜底：setfenv 是 no-op，用参数把宿主符号注入成 local
-        local injected = {
-            "__AGENTLESS_FRAME", "__AGENTLESS_HELPERS", "__AGENTLESS_HOST",
-            "contentFrame", "svc", "v7", "theme", "_G",
-        }
-        for _, k in ipairs(HOST_BINDINGS) do injected[#injected + 1] = k end
-        local decls, seen = {}, {}
-        for _, k in ipairs(injected) do
-            if not seen[k] then
-                seen[k] = true
-                decls[#decls + 1] = 'local ' .. k .. ' = __AE("' .. k .. '")'
-            end
-        end
-        local wrapped = 'return function(__AE)\n' .. table.concat(decls, '\n')
-            .. '\n' .. AGENTLESS_SOURCE .. '\nend'
-        local loadOk, factory, compileErr = pcall(loadstring, wrapped, "@DeltaUI_AgentLess")
-        if not loadOk or type(factory) ~= "function" then
-            fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or factory))
+        -- 兜底：setfenv 是 no-op。
+        -- 关键约束：本页顶层已有约 213 个 local，老执行器 Luau 的 local 寄存器
+        -- 上限约 200。绝不能往源码里拼大量 local 声明，否则 loadstring 阶段就
+        -- 编译失败（"Out of local registers"），页面空白。
+        -- 方案：源码原样加载（零注入）；宿主符号临时写进全局表 G 供裸名字解析；
+        -- 只有源码首行必需的 __AGENTLESS_* 用极少量 local（3 个）注入。
+        local PREFIX = 'local __AGENTLESS_FRAME,__AGENTLESS_HELPERS,__AGENTLESS_HOST=...\n'
+        local loadOk, chunk, compileErr = pcall(loadstring,
+            PREFIX .. AGENTLESS_SOURCE, "@DeltaUI_AgentLess")
+        if not loadOk or type(chunk) ~= "function" then
+            fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or chunk))
             return
         end
-        local chunk = factory()
-        ok, runErr = pcall(chunk, function(k) return env[k] end)
+        local saved, patched = {}, {}
+        local function patch(k, v)
+            saved[k] = G[k]
+            G[k] = v
+            patched[#patched + 1] = k
+        end
+        -- 宿主符号（theme/svc/contentFrame/HOST_BINDINGS/配置等）写进全局表
+        for k, v in pairs(env) do
+            if type(k) == "string" then patch(k, v) end
+        end
+        ok, runErr = pcall(chunk, frame, helpers, env)
+        -- 恢复全局表，避免污染宿主环境
+        for _, k in ipairs(patched) do G[k] = saved[k] end
     end
     if not ok then
         fail("AgentLess 页面构建失败: " .. tostring(runErr))
@@ -42607,6 +42611,41 @@ function makeScriptBloxCard(scriptData, layoutOrder)
     local card = create("Frame", {Size = UDim2.new(0, 335, 0, 160), BackgroundColor3 = theme.surface, BackgroundTransparency = 0.25, BorderSizePixel = 0, LayoutOrder = layoutOrder, ZIndex = 4})
     corner(12, card)
 
+    -- 游戏缩略图：ScriptBlox 返回的 game.iconUrl / game.image / thumbnail 里取，
+    -- 先画占位图标，图片异步下载成功后替换；失败不影响卡片其余内容。
+    local thumbFrame = create("Frame", {
+        Position = UDim2.new(0, 10, 0, 12), Size = UDim2.new(0, 58, 0, 58),
+        BackgroundColor3 = theme.surfaceLight, BackgroundTransparency = 0.3,
+        BorderSizePixel = 0, ZIndex = 5,
+    })
+    corner(10, thumbFrame)
+    thumbFrame.Parent = card
+    local placeholderIcon = GetIcon("gamepad-2", UDim2.new(0, 30, 0, 30), theme.textDim)
+    if placeholderIcon then
+        placeholderIcon.Position = UDim2.new(0.5, -15, 0.5, -15)
+        placeholderIcon.Parent = thumbFrame
+    end
+
+    local gameInfo = type(scriptData.game) == "table" and scriptData.game or {}
+    local thumbUrl = gameInfo.iconUrl or gameInfo.image or gameInfo.icon
+        or scriptData.thumbnail or scriptData.image or scriptData.iconUrl
+    if type(thumbUrl) == "string" and thumbUrl ~= "" then
+        task.spawn(function()
+            local okFetch, asset = pcall(ParseImageAsset, thumbUrl)
+            if not okFetch or not asset or asset == "" then return end
+            if not thumbFrame or not thumbFrame.Parent then return end
+            pcall(function()
+                if placeholderIcon and placeholderIcon.Parent then placeholderIcon:Destroy() end
+                local img = create("ImageLabel", {
+                    Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+                    Image = asset, ZIndex = 6,
+                })
+                corner(10, img)
+                img.Parent = thumbFrame
+            end)
+        end)
+    end
+
     local verifiedBadge = nil
     if scriptData.verified then
         verifiedBadge = create("Frame", {Position = UDim2.new(1, -90, 0, 10), Size = UDim2.new(0, 80, 0, 24), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 6})
@@ -42625,13 +42664,13 @@ function makeScriptBloxCard(scriptData, layoutOrder)
         verifiedBadge.Parent = card
     end
 
-    local titleLabel = create("TextLabel", {Position = UDim2.new(0, 14, 0, 10), Size = UDim2.new(1, -110, 0, 22), BackgroundTransparency = 1, Text = scriptData.title or "Untitled", TextColor3 = theme.text, TextSize = 15, Font = Enum.Font.SourceSansBold, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5})
+    local titleLabel = create("TextLabel", {Position = UDim2.new(0, 78, 0, 10), Size = UDim2.new(1, -174, 0, 22), BackgroundTransparency = 1, Text = scriptData.title or "Untitled", TextColor3 = theme.text, TextSize = 15, Font = Enum.Font.SourceSansBold, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5})
     titleLabel.Parent = card
 
     local gameNameRaw = scriptData.game and scriptData.game.name or "Universal Script"
     local gameName = gameNameRaw
     if string.find(string.lower(tostring(gameNameRaw)), "universal") then gameName = t("universal_script") end
-    local gameLabel = create("TextLabel", {Position = UDim2.new(0, 14, 0, 34), Size = UDim2.new(1, -28, 0, 18), BackgroundTransparency = 1, Text = gameName, TextColor3 = theme.textDim, TextSize = 12, Font = Enum.Font.SourceSans, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5})
+    local gameLabel = create("TextLabel", {Position = UDim2.new(0, 78, 0, 34), Size = UDim2.new(1, -92, 0, 18), BackgroundTransparency = 1, Text = gameName, TextColor3 = theme.textDim, TextSize = 12, Font = Enum.Font.SourceSans, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5})
     gameLabel.Parent = card
 
     local scriptTypeRaw = scriptData.scriptType or "Script"
@@ -42641,7 +42680,7 @@ function makeScriptBloxCard(scriptData, layoutOrder)
     elseif scriptTypeLower == "script hub" then scriptType = t("script_type_script_hub")
     elseif scriptTypeLower == "script" then scriptType = t("script_type_script")
     end
-    local typeLabel = create("TextLabel", {Position = UDim2.new(0, 14, 0, 54), Size = UDim2.new(1, -28, 0, 18), BackgroundTransparency = 1, Text = scriptType, TextColor3 = theme.accent, TextSize = 11, Font = Enum.Font.SourceSans, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5})
+    local typeLabel = create("TextLabel", {Position = UDim2.new(0, 78, 0, 54), Size = UDim2.new(1, -92, 0, 18), BackgroundTransparency = 1, Text = scriptType, TextColor3 = theme.accent, TextSize = 11, Font = Enum.Font.SourceSans, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5})
     typeLabel.Parent = card
 
     local views = scriptData.views or 0
@@ -46208,6 +46247,7 @@ task.delay(2, sweepLateDuplicates)
 task.delay(5, sweepLateDuplicates)
 
 _G.__DeltaUI_makeModuleCard = makeModuleCard
+_G.__DeltaUI_makeScriptBloxCard = makeScriptBloxCard
 
 _G.__DeltaUI_loadInstalledModules = loadInstalledModules
 _G.__DeltaUI_refreshCloudList = refreshCloudList
