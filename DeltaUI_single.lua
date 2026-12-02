@@ -234,7 +234,7 @@ AgentChatMemory = { lastPath = nil, lastObj = nil, lastDeletedDir = nil }
 local AgentResumeParent = nil
 
 
-local function AgentValidatePath(path)
+function AgentValidatePath(path)
     if type(path) ~= "string" or path == "" then return false end
     
     if path:find("%.%.%/") or path:find("%.%.\\") or path:find("%.%.%.$") then return false end
@@ -245,7 +245,7 @@ local function AgentValidatePath(path)
 end
 
 
-local function AgentGetInstanceFromPath(path)
+function AgentGetInstanceFromPath(path)
     local i2, j2 = 1, #path
     while i2 <= j2 and string.byte(path:sub(i2,i2)) <= 32 do i2 = i2 + 1 end
     while j2 >= i2 and string.byte(path:sub(j2,j2)) <= 32 do j2 = j2 - 1 end
@@ -270,7 +270,7 @@ local function AgentGetInstanceFromPath(path)
     return result, nil
 end
 
-local function AgentGetChildNames(instance)
+function AgentGetChildNames(instance)
     if not instance then return {} end
     local names = {}
     for _, child in ipairs(instance:GetChildren()) do
@@ -279,7 +279,7 @@ local function AgentGetChildNames(instance)
     return names
 end
 
-local function AgentTryDecompile(scriptObj)
+function AgentTryDecompile(scriptObj)
     if not scriptObj:IsA("LuaSourceContainer") then return nil, "不是脚本/模块" end
     if not decompile then return nil, "当前环境不支持反编译 (decompile 函数缺失)" end
     local success, source = pcall(decompile, scriptObj)
@@ -287,7 +287,7 @@ local function AgentTryDecompile(scriptObj)
     return source, nil
 end
 
-local function AgentGetAllScripts(container)
+function AgentGetAllScripts(container)
     
     local scripts = {}
     local stack = {container}
@@ -307,14 +307,14 @@ local function AgentGetAllScripts(container)
 end
 
 
-local function AgentSafeSegment(seg)
+function AgentSafeSegment(seg)
     seg = tostring(seg or ""):gsub("[\\/:*?\"<>|%c\r\n\t]", "_")
     if seg == "" then seg = "_" end
     if #seg > 40 then seg = seg:sub(1, 40) end
     return seg
 end
 
-local function AgentSaveScriptToFile(script, baseDir, rootName)
+function AgentSaveScriptToFile(script, baseDir, rootName)
     if not writefile or not makefolder or not isfolder then return false, "文件系统函数不可用" end
     local source, err = AgentTryDecompile(script)
     if not source then return false, err end
@@ -366,7 +366,7 @@ local function AgentSaveScriptToFile(script, baseDir, rootName)
     return true, fullPath
 end
 
-local function AgentListAllProperties(instance)
+function AgentListAllProperties(instance)
     if not instance then return {} end
     local props = {}
     for _, prop in ipairs(instance:GetProperties()) do
@@ -377,7 +377,7 @@ local function AgentListAllProperties(instance)
     return props
 end
 
-local function AgentFindObjectsByName(name, container)
+function AgentFindObjectsByName(name, container)
     local results = {}
     local function recurse(obj)
         if obj.Name:lower():find(name:lower(), 1, true) then
@@ -389,7 +389,7 @@ local function AgentFindObjectsByName(name, container)
     return results
 end
 
-local function AgentListChildrenDepth(instance, maxDepth)
+function AgentListChildrenDepth(instance, maxDepth)
     local result = {}
     local function recurse(obj, depth)
         if depth > maxDepth then return end
@@ -402,7 +402,7 @@ local function AgentListChildrenDepth(instance, maxDepth)
 end
 
 
-local function AgentExecWithTimeout(func, seconds)
+function AgentExecWithTimeout(func, seconds)
     local done = false
     local okRes, ret, err = nil, nil, nil
     local th = task.spawn(function()
@@ -423,7 +423,7 @@ local function AgentExecWithTimeout(func, seconds)
     if okRes then return ret, nil else return nil, tostring(err) end
 end
 
-local function AgentExecuteLuaCode(code)
+function AgentExecuteLuaCode(code)
     local func, err = loadstring(code)
     if not func then return nil, "编译错误: " .. err end
     local execTimeout = tonumber(AgentLocalAIConfig.executeTimeout) or 15
@@ -472,14 +472,14 @@ local function AgentExecuteLuaCode(code)
     return table.concat(out, "\n"), nil
 end
 
-local function AgentTrim(str)
+function AgentTrim(str)
     local i, j = 1, #str
     while i <= j and string.byte(str:sub(i,i)) <= 32 do i = i + 1 end
     while j >= i and string.byte(str:sub(j,j)) <= 32 do j = j - 1 end
     return str:sub(i, j)
 end
 
-local function AgentIsPathInput(text)
+function AgentIsPathInput(text)
     local trimmed = AgentTrim(text)
     local pathPrefixes = {"game.", "workspace.", "Players.", "ReplicatedStorage.", "ServerScriptService.", "StarterGui.", "StarterPack.", "StarterPlayer.", "Lighting.", "SoundService."}
     for _, prefix in ipairs(pathPrefixes) do
@@ -498,7 +498,7 @@ end
 local AgentConversationState = {
     topic = nil, topicEntities = {}, userMood = "neutral", contextMemory = {}, lastAction = nil, }
 
-local function AgentUpdateConversationState(input, intent, entities)
+function AgentUpdateConversationState(input, intent, entities)
         if entities.path then
         AgentConversationState.topic = "instance"
         AgentConversationState.topicEntities.path = entities.path
@@ -541,7 +541,7 @@ local AgentEnglishSensitiveWords = {
 
 local AgentContextSensitiveWords = { "草", "操", "滚", "贱", "狗", "猪" }
 
-local function isBoundary(c)
+function isBoundary(c)
     if c == "" then return true end
     if c:match("%s") then return true end
     local b = c:byte()
@@ -557,13 +557,13 @@ local function isBoundary(c)
     return cnPunct:find(c, 1, true) ~= nil
 end
 
-local function isWholeWord(text, pos, len)
+function isWholeWord(text, pos, len)
     local before = pos > 1 and text:sub(pos - 1, pos - 1) or ""
     local after = pos + len <= #text and text:sub(pos + len, pos + len) or ""
     return isBoundary(before) and isBoundary(after)
 end
 
-local function AgentCheckSensitive(text)
+function AgentCheckSensitive(text)
     if not text or text == "" then return false end
     local lower = string.lower(text)
 
@@ -680,17 +680,17 @@ local AgentLastToolOp = {}
 local AgentRecentSavedFiles = {}
 local AgentLastDecompileDir = nil
 
-local function AgentResetMetrics()
+function AgentResetMetrics()
     AgentMetrics.thinkingStartTime = 0
     AgentMetrics.toolCalls = 0
     AgentMetrics.fileOperations = 0
 end
 
-local function AgentStartTiming()
+function AgentStartTiming()
     AgentMetrics.thinkingStartTime = tick()
 end
 
-local function AgentTrackToolCall()
+function AgentTrackToolCall()
     AgentMetrics.toolCalls = AgentMetrics.toolCalls + 1
 end
 
@@ -704,12 +704,12 @@ function AgentTrackFileOp(filePath)
     end
 end
 
-local function AgentClearSavedFilesTracking()
+function AgentClearSavedFilesTracking()
     AgentRecentSavedFiles = {}
     AgentLastDecompileDir = nil
 end
 
-local function AgentGetThinkingDuration()
+function AgentGetThinkingDuration()
     local elapsed
     if AgentMetrics.thinkingStartTime == 0 then
         elapsed = AgentLocalAIState.lastLatency or 0
@@ -722,7 +722,7 @@ local function AgentGetThinkingDuration()
     return math.floor(math.max(elapsed, minTime) * 100 + float * 100) / 100
 end
 
-local function AgentGenerateStatsText(done)
+function AgentGenerateStatsText(done)
     local duration = AgentGetThinkingDuration()
     local durationStr = string.format("%.2f", duration)
     local prefix = done and "思考完成" or "仍在思考"
@@ -771,7 +771,7 @@ AgentCurrentSession = {
     titleTried = false,
 }
 
-local function AgentGenerateTitle(userInput)
+function AgentGenerateTitle(userInput)
     if not userInput or userInput == "" then return "新对话" end
     local cleaned = tostring(userInput):gsub("[，。！？、,%.!?：:；;…—%-]+", " ")
     cleaned = cleaned:gsub("%s+", " ")
@@ -781,7 +781,7 @@ local function AgentGenerateTitle(userInput)
     return title ~= "" and title or "新对话"
 end
 
-local function AgentEnsureAgentFolders()
+function AgentEnsureAgentFolders()
     if not makefolder then return false end
     pcall(function()
         if not isfolder("DeltaUI") then makefolder("DeltaUI") end
@@ -792,7 +792,7 @@ local function AgentEnsureAgentFolders()
     return true
 end
 
-local function AgentInitSessionDir()
+function AgentInitSessionDir()
     if AgentCurrentSession.sessionDir then return AgentCurrentSession.sessionDir end
 
     AgentEnsureAgentFolders()
@@ -822,11 +822,11 @@ local function AgentInitSessionDir()
     return baseDir
 end
 
-local function AgentRenameSessionDir(title)
+function AgentRenameSessionDir(title)
     AgentCurrentSession.sessionTitle = title or AgentCurrentSession.sessionTitle or "新对话"
 end
 
-local function AgentReadChatFile(path)
+function AgentReadChatFile(path)
     if not path or not isfile or not readfile or not isfile(path) then return nil end
     local ok, content = pcall(readfile, path)
     if not ok or not content or content == "" then return nil end
@@ -841,7 +841,7 @@ local function AgentReadChatFile(path)
     return nil
 end
 
-local function AgentFindLatestChat()
+function AgentFindLatestChat()
     AgentEnsureAgentFolders()
     local placeId = tostring(game.PlaceId or 0)
     local folder = "DeltaUI/Agent/Chat/对话_" .. placeId
@@ -881,7 +881,7 @@ local function AgentFindLatestChat()
     return candidates[1]
 end
 
-local function AgentLoadChatHistory(chatFolder)
+function AgentLoadChatHistory(chatFolder)
     if not chatFolder then return false end
     local data = chatFolder.data or AgentReadChatFile(chatFolder.chatFile)
     if not data or type(data.messages) ~= "table" then return false end
@@ -1091,7 +1091,7 @@ local AgentMemoryDBPathFallback = AgentMemoryDBPath
 
 
 
-local function AgentGetMemoryDBPath()
+function AgentGetMemoryDBPath()
     local dir = AgentCurrentSession and AgentCurrentSession.sessionDir
     if dir and dir ~= "" then
         return dir .. "/memory.db"
@@ -1108,11 +1108,11 @@ local AgentMemoryCategories = {
     context = {decayRate = 0.015, minImportance = 0.1},
 }
 
-local function AgentMemoryNormalize(text)
+function AgentMemoryNormalize(text)
     return tostring(text or ""):lower():gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
-local function AgentMemoryTokenize(text)
+function AgentMemoryTokenize(text)
     local tokens = {}
     local normalized = AgentMemoryNormalize(text)
     for word in normalized:gmatch("[%a_]+") do
@@ -1131,7 +1131,7 @@ local function AgentMemoryTokenize(text)
     end
     return tokens
 end
-local function AgentExtractMemories(input, output, context)
+function AgentExtractMemories(input, output, context)
     local memories = {}
     local userInput = tostring(input or "")
     local aiOutput = tostring(output or "")
@@ -1264,7 +1264,7 @@ local function AgentExtractMemories(input, output, context)
 
     return memories
 end
-local function AgentMemorySimilarity(memA, memB)
+function AgentMemorySimilarity(memA, memB)
     local tokensA = AgentMemoryTokenize(memA.content)
     local tokensB_set = {}
     for _, t in ipairs(AgentMemoryTokenize(memB.content)) do
@@ -1279,7 +1279,7 @@ local function AgentMemorySimilarity(memA, memB)
 end
 
 
-local function AgentLoadMemoryDB()
+function AgentLoadMemoryDB()
     local path = AgentGetMemoryDBPath()
     
     if AgentMemoryCache and AgentMemoryCachePath == path then return AgentMemoryCache end
@@ -1301,7 +1301,7 @@ local function AgentLoadMemoryDB()
 end
 
 
-local function AgentSaveMemoryDB()
+function AgentSaveMemoryDB()
     if not AgentMemoryDirty or not writefile then return end
     AgentEnsureAgentFolders()
     local path = AgentGetMemoryDBPath()
@@ -1322,7 +1322,7 @@ local function AgentSaveMemoryDB()
 end
 
 
-local function AgentAddMemory(mem)
+function AgentAddMemory(mem)
     local db = AgentLoadMemoryDB()
     
     for i, existing in ipairs(db) do
@@ -1371,7 +1371,7 @@ local function AgentAddMemory(mem)
 end
 
 
-local function AgentMemoryScore(query, mem)
+function AgentMemoryScore(query, mem)
     if type(mem) ~= "table" then return 0 end
     local qTokens = {}
     for _, t in ipairs(AgentMemoryTokenize(query)) do qTokens[t] = true end
@@ -1419,7 +1419,7 @@ end
 local AgentSafeString
 
 
-local function AgentRetrieveMemory(query, limit)
+function AgentRetrieveMemory(query, limit)
     local db = AgentLoadMemoryDB()
     if #db == 0 then return {} end
 
@@ -1462,7 +1462,7 @@ local function AgentRetrieveMemory(query, limit)
 end
 
 
-local function AgentSaveMemory(input, output)
+function AgentSaveMemory(input, output)
     if not input or not output then return end
     AgentEnsureAgentFolders()
     local memories = AgentExtractMemories(input, output, AgentConversationState)
@@ -1473,7 +1473,7 @@ local function AgentSaveMemory(input, output)
 end
 
 
-local function AgentLoadMemoryRecords(limit)
+function AgentLoadMemoryRecords(limit)
     local db = AgentLoadMemoryDB()
     local max = limit or 80
     local start = math.max(1, #db - max + 1)
@@ -1490,7 +1490,7 @@ local function AgentLoadMemoryRecords(limit)
     return trimmed
 end
 
-local function AgentGetOutputDir()
+function AgentGetOutputDir()
     local sessionDir = AgentInitSessionDir()
     local outputDir = sessionDir .. "/Output"
     if not isfolder(outputDir) and makefolder then pcall(function() makefolder(outputDir) end) end
@@ -1500,7 +1500,7 @@ end
 -- ===== 改造新增：服务器工作目录（DeltaUI/AIFiles/<游戏名_服务器ID>/）=====
 -- 输出长文自动落盘到这里；每个 Roblox 服务器（JobId）一个子文件夹，输入/输出都放这
 local _agentServerTagCache = nil
-local function AgentServerTag()
+function AgentServerTag()
     if _agentServerTagCache then return _agentServerTagCache end
     local nm = tostring(game.Name or "Game")
     nm = nm:gsub("[/\\:*?\"<>|%\r\n\t ]+", "_")
@@ -1516,7 +1516,7 @@ local function AgentServerTag()
     return _agentServerTagCache
 end
 local _agentWorkDirOk = nil
-local function AgentWorkDir()
+function AgentWorkDir()
     local dir = "DeltaUI/AIFiles/" .. AgentServerTag()
     if _agentWorkDirOk ~= true and makefolder then
         pcall(function()
@@ -1529,7 +1529,7 @@ local function AgentWorkDir()
     return dir
 end
 local _workSpillSeq = 0
-local function AgentSpillToolOutput(toolName, text)
+function AgentSpillToolOutput(toolName, text)
     if type(text) ~= "string" or #text < 200 then return nil end
     if not writefile then return nil end
     local okDir = pcall(AgentWorkDir)
@@ -1545,7 +1545,7 @@ local function AgentSpillToolOutput(toolName, text)
     return fpath
 end
 
-local function AgentCalculateThinkingDuration(steps, inputType)
+function AgentCalculateThinkingDuration(steps, inputType)
     local base = 0.25
     local typeMultiplier = {
         instruction = 1.1,
@@ -1562,7 +1562,7 @@ local function AgentCalculateThinkingDuration(steps, inputType)
 end
 
 
-local function AgentResolveDecompileTarget(targetStr)
+function AgentResolveDecompileTarget(targetStr)
     if not targetStr or targetStr == "" then return nil, "未提供目标" end
     targetStr = AgentTrim(targetStr)
 
@@ -1646,7 +1646,7 @@ local function AgentResolveDecompileTarget(targetStr)
 end
 
 
-local function AgentDecompileSmart(targetStr)
+function AgentDecompileSmart(targetStr)
     local obj, err, resolvedPath = AgentResolveDecompileTarget(targetStr)
     if not obj then
         return "找不到目标：" .. tostring(err or "未知错误") .. "。请提供脚本路径或名称，例如「反编译 game.Workspace.Script」或「反编译 PlayerScripts 下的某脚本」。"
@@ -1759,13 +1759,13 @@ local function AgentDecompileSmart(targetStr)
     end
 end
 
-local function AgentExtractContext(text, keyword)
+function AgentExtractContext(text, keyword)
     local s, e = tostring(text or ""):find(keyword, 1, true)
     if not s then return nil end
     local after = tostring(text):sub(e + 1)
     return AgentTrim(after)
 end
-local function AgentDecompileAll(input)
+function AgentDecompileAll(input)
     local lowerInput = string.lower(input or "")
     local function ensureDir()
         if not isfolder("DeltaUI") then makefolder("DeltaUI") end
@@ -1909,7 +1909,7 @@ end
 
 
 
-local function AgentDecompileModules(targetStr)
+function AgentDecompileModules(targetStr)
     local decompileFn = getgenv and getgenv().decompile or decompile
     if not decompileFn then
         return "当前环境不支持反编译（decompile 函数缺失）"
@@ -2112,7 +2112,7 @@ local function AgentDecompileModules(targetStr)
     return msg
 end
 
-local function AgentCountOutputFiles()
+function AgentCountOutputFiles()
     local dir = AgentGetOutputDir()
     if not isfolder(dir) then return 0 end
     local count = 0
@@ -2126,7 +2126,7 @@ local function AgentCountOutputFiles()
     return count
 end
 
-local function AgentDeleteRecentFiles()
+function AgentDeleteRecentFiles()
     local deleted = 0
     local deletedDirs = {}
     if #AgentRecentSavedFiles > 0 then
@@ -2880,13 +2880,13 @@ function AgentReadCfg()
     if ok and type(c) == "table" then return c end
     return {}
 end
-local function AgentWriteCfg(k, v)
+function AgentWriteCfg(k, v)
     local c = AgentReadCfg()
     c[k] = v
     pcall(saveConfig, c)
 end
 
-local function AgentMsgTextSize()
+function AgentMsgTextSize()
     local c = AgentReadCfg()
     if c.bigFont == false then return 14 end
     return 17
@@ -3857,7 +3857,7 @@ function AgentSafeString(v, maxLen)
     return s
 end
 
-local function AgentNormalizeAIText(v)
+function AgentNormalizeAIText(v)
     return tostring(v or ""):lower():gsub("%s+", ""):gsub(
         "[，。！？、,.!?：:；;“”\"'‘’（）()%[%]{}<>《》]", ""
     )
@@ -3866,7 +3866,7 @@ end
 
 
 
-local function AgentGetRecentContext(maxCount)
+function AgentGetRecentContext(maxCount)
     local result = {}
     local history = AgentChatMemory and AgentChatMemory.conversationHistory or {}
     local n = tonumber(maxCount) or 12
@@ -3887,7 +3887,7 @@ local function AgentGetRecentContext(maxCount)
 end
 
 
-local function AgentBuildSystemPrompt()
+function AgentBuildSystemPrompt()
     local base = table.concat({
         "# AgentLess",
         "你是 DeltaUI 的 Roblox 智能助手，运行在 Luau 环境。",
@@ -3932,7 +3932,7 @@ local function AgentBuildSystemPrompt()
     return table.concat(head, "\n\n") .. "\n\n" .. base
 end
 
-local function AgentBuildLLMMessages(input)
+function AgentBuildLLMMessages(input)
     local cfg = AgentReadCfg()
     local logCursor = AgentLogState.sentCursor
     local context = {
@@ -4014,7 +4014,7 @@ end
 
 
 
-local function AgentGetHttpRequestFn()
+function AgentGetHttpRequestFn()
     local fn = (syn and syn.request) or (http and http.request) or http_request or request
     return fn
 end
@@ -4065,7 +4065,7 @@ function AgentAttachLongPress(bubble, rawText, isUser)
     end)
 end
 
-local function AgentProbeHttpSvc()
+function AgentProbeHttpSvc()
     local ok, svcH = pcall(function() return game:GetService("HttpService") end)
     if ok and svcH then return svcH end
     return nil
@@ -4190,7 +4190,7 @@ function AgentProbeModels()
     end)
 end
 
-local function AgentProbeHasReasoning(dec)
+function AgentProbeHasReasoning(dec)
     if type(dec) ~= "table" then return false end
     local ch = (dec.choices and dec.choices[1] and dec.choices[1].message)
     if type(ch) ~= "table" then return false end
@@ -4270,7 +4270,7 @@ function AgentProbeThinking(onDone)
 end
 
 
-local function AgentHttpPost(url, headers, body)
+function AgentHttpPost(url, headers, body)
     local req = AgentGetHttpRequestFn()
     if req then
         local ok, resp = pcall(req, {
@@ -4304,7 +4304,7 @@ local function AgentHttpPost(url, headers, body)
     return false, 0, "", "no http request function available"
 end
 
-local function AgentHttpGet(url, headers)
+function AgentHttpGet(url, headers)
     headers = headers or {}
     local req = AgentGetHttpRequestFn()
     if req then
@@ -4336,7 +4336,7 @@ local function AgentHttpGet(url, headers)
     return false, 0, "", "no http request function available"
 end
 
-local function AgentResolveUrl(base, suffix)
+function AgentResolveUrl(base, suffix)
     base = tostring(base or ""):gsub("%s+", "")
     if base == "" then return "" end
     base = base:gsub("/+$", "")
@@ -4345,7 +4345,7 @@ local function AgentResolveUrl(base, suffix)
     return base .. "/" .. suffix
 end
 
-local function AgentFetchModels(baseUrl, apiKey)
+function AgentFetchModels(baseUrl, apiKey)
     baseUrl = AgentSafeString(tostring(baseUrl or ""), 400)
     if baseUrl == "" then
         return false, "请先填写 BaseURL"
@@ -4396,13 +4396,13 @@ local function AgentFetchModels(baseUrl, apiKey)
     return true, list
 end
 
-local function AgentProviderLabel(id)
+function AgentProviderLabel(id)
     if id == "custom" then return "自定义服务商" end
     local m = AGENT_PROVIDERS[id]
     return (m and m.label) or tostring(id or "")
 end
 
-local function AgentPersistProviderKey(id, key)
+function AgentPersistProviderKey(id, key)
     if type(loadConfig) ~= "function" or type(saveConfig) ~= "function" then return end
     pcall(function()
         local cfg = loadConfig()
@@ -4503,7 +4503,7 @@ local AGENT_DEEPSEEK_TOOLS = {
 
 }
 
-local function AgentSanitizeUTF8(s)
+function AgentSanitizeUTF8(s)
     s = tostring(s or "")
     local out = {}
     local i = 1
@@ -4551,7 +4551,7 @@ local function AgentSanitizeUTF8(s)
     return table.concat(out)
 end
 
-local function AgentJSONEscape(s)
+function AgentJSONEscape(s)
     s = AgentSanitizeUTF8(s)
     s = s:gsub("\\", "\\\\")
     s = s:gsub('"', '\\"')
@@ -4561,7 +4561,7 @@ local function AgentJSONEscape(s)
     return s
 end
 
-local function AgentJSONEncode(v)
+function AgentJSONEncode(v)
     local t = type(v)
     if v == nil then return "null" end
     if t == "boolean" then return v and "true" or "false" end
@@ -4607,7 +4607,7 @@ end
 
 
 
-local function AgentTokenizeDSML(content)
+function AgentTokenizeDSML(content)
     local seq = {}
     
     local TAG = '<[/]?[%s|]*DSML[%s|]*(.-)>'
@@ -4627,7 +4627,7 @@ local function AgentTokenizeDSML(content)
     return seq
 end
 
-local function AgentParseDSMLToolCalls(content)
+function AgentParseDSMLToolCalls(content)
     if type(content) ~= "string" then return nil end
     local calls = {}
     local currentCall = nil   
@@ -4723,7 +4723,7 @@ local function AgentParseDSMLToolCalls(content)
 end
 
 
-local function AgentStripDSML(content)
+function AgentStripDSML(content)
     if type(content) ~= "string" then return content end
     local s = content
     
@@ -4747,7 +4747,7 @@ end
 
 
 
-local function AgentDeepSeekChat(messages, tools, opts)
+function AgentDeepSeekChat(messages, tools, opts)
     opts = opts or {}
     local isClaude = AgentLocalAIConfig.isClaude
     local body
@@ -4960,7 +4960,7 @@ local function AgentDeepSeekChat(messages, tools, opts)
 end
 
 
-local function AgentSetSessionTitle(title)
+function AgentSetSessionTitle(title)
     if not title or title == "" then return end
     AgentCurrentSession.sessionTitle = tostring(title)
     if AgentCurrentSession.sessionFile and isfile and listfiles then
@@ -4988,7 +4988,7 @@ local function AgentSetSessionTitle(title)
 end
 
 
-local function AgentListAllChats()
+function AgentListAllChats()
     AgentEnsureAgentFolders()
     local placeId = tostring(game.PlaceId or 0)
     local folder = "DeltaUI/Agent/Chat/对话_" .. placeId
@@ -5052,7 +5052,7 @@ local function AgentListAllChats()
 end
 
 
-local function AgentCallLLM(messages)
+function AgentCallLLM(messages)
     local started = tick()
     if AgentMetrics.thinkingStartTime == 0 then
         AgentMetrics.thinkingStartTime = started
@@ -5091,7 +5091,7 @@ local function AgentCallLLM(messages)
     return answer
 end
 
-local function AgentTryParseToolCall(text)
+function AgentTryParseToolCall(text)
     if type(text) ~= "string" then return nil end
     local trimmed = text:gsub("^%s+", ""):gsub("%s+$", "")
 
@@ -5117,7 +5117,7 @@ local function AgentTryParseToolCall(text)
     return nil
 end
 
-local function AgentShowConfirmDialog(code)
+function AgentShowConfirmDialog(code)
     local confirmed = false
     local done = false
     local dialog = create("ScreenGui", {
@@ -5268,7 +5268,7 @@ local AgentToolState = {
 }
 
 
-local function AgentSetNoclip(enabled)
+function AgentSetNoclip(enabled)
     local state = AgentToolState.noclip
     if enabled then
         if state.active then return "穿墙已处于开启状态" end
@@ -5301,7 +5301,7 @@ local function AgentSetNoclip(enabled)
 end
 
 
-local function AgentSetAntiFling(enabled)
+function AgentSetAntiFling(enabled)
     local state = AgentToolState.antiFling
     if enabled then
         if state.active then return "防甩飞已处于开启状态" end
@@ -5725,7 +5725,7 @@ end
 
 AGENT_FILE_TOOLS_MAX_CHARS = 12000   
 
-local function AgentFileSplitLines(text)
+function AgentFileSplitLines(text)
     local out = {}
     text = tostring(text or "")
     local pos = 1
@@ -5742,12 +5742,12 @@ local function AgentFileSplitLines(text)
     return out
 end
 
-local function AgentFileJoinLines(lines)
+function AgentFileJoinLines(lines)
     return table.concat(lines, "\n")
 end
 
 
-local function AgentFileContentToLines(content)
+function AgentFileContentToLines(content)
     content = tostring(content or "")
     local lines = AgentFileSplitLines(content)
     if #lines > 1 and lines[#lines] == "" and content:sub(-1) == "\n" then
@@ -5756,18 +5756,18 @@ local function AgentFileContentToLines(content)
     return lines
 end
 
-local function AgentFileLineCount(text)
+function AgentFileLineCount(text)
     return select(2, tostring(text or ""):gsub("\n", "")) + 1
 end
 
-local function AgentFileCheckFs()
+function AgentFileCheckFs()
     if type(isfile) ~= "function" or type(readfile) ~= "function" or type(writefile) ~= "function" then
         return false, "当前执行器不支持文件读写接口（isfile/readfile/writefile）"
     end
     return true
 end
 
-local function AgentFileReadRaw(path)
+function AgentFileReadRaw(path)
     local okFs, fsErr = AgentFileCheckFs()
     if not okFs then return nil, fsErr end
     if not isfile(path) then return nil, "文件不存在: " .. tostring(path) end
@@ -5778,7 +5778,7 @@ local function AgentFileReadRaw(path)
     return content
 end
 
-local function AgentFileEnsureParent(path)
+function AgentFileEnsureParent(path)
     if type(isfolder) ~= "function" or type(makefolder) ~= "function" then return end
     local folder = tostring(path):match("^(.*)[/\\][^/\\]+$")
     if folder and folder ~= "" and not isfolder(folder) then
@@ -5786,12 +5786,12 @@ local function AgentFileEnsureParent(path)
     end
 end
 
-local function AgentEscapeLuaPattern(s)
+function AgentEscapeLuaPattern(s)
     return (tostring(s or ""):gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"))
 end
 
 
-local function AgentToolReadFile(args)
+function AgentToolReadFile(args)
     args = args or {}
     local path = tostring(args.path or "")
     if path == "" then return "[ERR] read_file: 缺少参数 path" end
@@ -5843,7 +5843,7 @@ local function AgentToolReadFile(args)
 end
 
 
-local function AgentToolEditFile(args)
+function AgentToolEditFile(args)
     args = args or {}
     if type(isfile) ~= "function" or type(writefile) ~= "function" then
         return "[ERR] edit_file: 当前执行器不支持文件读写接口"
@@ -5986,7 +5986,7 @@ local function AgentToolEditFile(args)
 end
 
 
-local function AgentToolDelFile(args)
+function AgentToolDelFile(args)
     args = args or {}
     local path = tostring(args.path or "")
     if path == "" then return "[ERR] del_file: 缺少参数 path" end
@@ -6031,7 +6031,7 @@ local function AgentToolDelFile(args)
     return "[OK] del_file 已删除: " .. path .. (trashed and (" | 回收站: " .. trashed) or "")
 end
 
-local function AgentExecuteToolCall(tool, args)
+function AgentExecuteToolCall(tool, args)
     AgentTrackToolCall()
     local ok, result = pcall(function()
         if tool == "list_children" then
@@ -6289,7 +6289,7 @@ local function AgentExecuteToolCall(tool, args)
 end
 
 
-local function AgentLooksIntermediate(content, toolCount)
+function AgentLooksIntermediate(content, toolCount)
     content = tostring(content or "")
     local compact = content:gsub("%s+", "")
     if #compact == 0 then return false end
@@ -6330,7 +6330,7 @@ local function AgentLooksIntermediate(content, toolCount)
     return false
 end
 
-local function AgentGenerateResponseCore(input, authToken)
+function AgentGenerateResponseCore(input, authToken)
     
     
     local _aWAuthZx9K7 = "Dlt" .. "7kZq" .. "W2m9vR4x" .. "Q9n"
@@ -6722,7 +6722,7 @@ local AgentSettingsOpen = false
 local AgentCloseSettings
 local AgentSettingsUi = nil
 
-local function AgentTween(obj, props, dur)
+function AgentTween(obj, props, dur)
     local ts = svc and svc.TweenService
     if not ts then
         pcall(function() for k, v in pairs(props) do obj[k] = v end end)
@@ -6738,7 +6738,7 @@ end
 
 
 
-local function AgentMakeCard(parent, title)
+function AgentMakeCard(parent, title)
     local card = create("Frame", {
         Name = "Card_" .. tostring(title or ""),
         Size = UDim2.new(1, 0, 0, 0),
@@ -6816,7 +6816,7 @@ local function AgentMakeCard(parent, title)
     return card, body
 end
 
-local function AgentMakeToggleRow(parent, label, getVal, setVal)
+function AgentMakeToggleRow(parent, label, getVal, setVal)
     local row = create("Frame", {
         Size = UDim2.new(1, 0, 0, 32),
         BackgroundTransparency = 1,
@@ -6870,7 +6870,7 @@ local function AgentMakeToggleRow(parent, label, getVal, setVal)
     return row
 end
 
-local function AgentRenderWorkPlan(plan)
+function AgentRenderWorkPlan(plan)
     if not AgentMessageFrame then return end
     local wrap = create("Frame", {
         Name = "WorkPlanCard",
@@ -6923,7 +6923,7 @@ local function AgentRenderWorkPlan(plan)
     create("TextLabel", {Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = "进度总览：" .. done .. " / " .. total .. " 已完成", TextColor3 = theme.accent or Color3.fromRGB(56, 189, 248), Font = Enum.Font.SourceSansBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, Parent = wrap})
 end
 
-local function AgentShowAskCard(question, options)
+function AgentShowAskCard(question, options)
     if not AgentMessageFrame then return end
     local wrap = create("Frame", {
         Name = "AskUserCard",
@@ -6971,7 +6971,7 @@ local function AgentShowAskCard(question, options)
     end
 end
 
-local function AgentShowToolPreview(toolDef)
+function AgentShowToolPreview(toolDef)
     if not AgentMessageFrame then return end
     if type(toolDef) ~= "table" then return end
     local fn = toolDef["function"] or toolDef
@@ -7025,7 +7025,7 @@ end
 
 
 local AgentDebugBar = nil
-local function AgentEnsureDebugBar()
+function AgentEnsureDebugBar()
     if AgentDebugBar then return end
     local bar = create("ScrollingFrame", {
         Name = "DebugToolBar",
@@ -7073,14 +7073,14 @@ local function AgentEnsureDebugBar()
     AgentDebugBar = bar
 end
 
-local function AgentApplyDebugBar()
+function AgentApplyDebugBar()
     AgentEnsureDebugBar()
     local on = not not AgentReadCfg().debug_mode
     pcall(function() if AgentDebugBar then AgentDebugBar.Visible = on end end)
 end
 
 
-local function AgentBuildProviderSection(panel)
+function AgentBuildProviderSection(panel)
     local card, body = AgentMakeCard(panel, "AI 服务商管理")
     
     local providerBody = create("Frame", {
@@ -7530,7 +7530,7 @@ local function AgentBuildProviderSection(panel)
     return card
 end
 
-local function AgentBuildMemorySection(panel)
+function AgentBuildMemorySection(panel)
     local card, body = AgentMakeCard(panel, "全局记忆管理")
     local okDb, db = pcall(AgentLoadMemoryDB)
     db = (okDb and type(db) == "table") and db or {}
@@ -7586,7 +7586,7 @@ local function AgentBuildMemorySection(panel)
     return card
 end
 
-local function AgentBuildGeneralSection(panel)
+function AgentBuildGeneralSection(panel)
     local card, body = AgentMakeCard(panel, "通用")
     AgentMakeToggleRow(body, "调试模式", function() return AgentReadCfg().debug_mode == true end,
         function(v) AgentWriteCfg("debug_mode", v); AgentApplyDebugBar() end)
@@ -7604,7 +7604,7 @@ local function AgentBuildGeneralSection(panel)
 end
 
 
-local function AgentEnsureSettingsUI()
+function AgentEnsureSettingsUI()
     if AgentSettingsUi then return end
     local scrim = create("TextButton", {
         Name = "SettingsScrim",
@@ -7653,7 +7653,7 @@ local function AgentEnsureSettingsUI()
     AgentSettingsUi = { scrim = scrim, panel = panel }
 end
 
-local function AgentOpenSettings()
+function AgentOpenSettings()
     if AgentSettingsOpen then AgentCloseSettings(); return end
     AgentEnsureSettingsUI()
     AgentSettingsOpen = true
@@ -7693,7 +7693,7 @@ local AgentStatsOpen = false
 local AgentCloseStats
 local AgentWorkElapsed
 
-local function AgentComputeContext()
+function AgentComputeContext()
     local hist = AgentChatMemory and AgentChatMemory.conversationHistory
     local msgs, chars = 0, 0
     if type(hist) == "table" then
@@ -7716,7 +7716,7 @@ local function AgentComputeContext()
     return msgs, chars
 end
 
-local function AgentFormatDuration(sec)
+function AgentFormatDuration(sec)
     sec = math.max(0, math.floor(sec or 0))
     local h = math.floor(sec / 3600)
     local m = math.floor((sec % 3600) / 60)
@@ -7726,7 +7726,7 @@ local function AgentFormatDuration(sec)
     return string.format("%d秒", s)
 end
 
-local function AgentMakeStatRow(parent, label, valueText)
+function AgentMakeStatRow(parent, label, valueText)
     local row = create("Frame", {
         Size = UDim2.new(1, 0, 0, 42),
         BackgroundColor3 = theme.surfaceLight or Color3.fromRGB(30, 36, 52),
@@ -7760,7 +7760,7 @@ local function AgentMakeStatRow(parent, label, valueText)
     return row, val
 end
 
-local function AgentEnsureStatsUI()
+function AgentEnsureStatsUI()
     if AgentStatsUi then return end
     local panelW = 300
     local scrim = create("TextButton", {
@@ -7832,7 +7832,7 @@ local function AgentEnsureStatsUI()
     scrim.MouseButton1Click:Connect(function() pcall(AgentCloseStats) end)
 end
 
-local function AgentRefreshStats()
+function AgentRefreshStats()
     if not AgentStatsUi then return end
     local r = AgentStatsUi.rows
     pcall(function() r.tokensVal.Text = tostring(math.floor(AgentTotalTokens or 0)) end)
@@ -7845,7 +7845,7 @@ local function AgentRefreshStats()
     end)
 end
 
-local function AgentOpenStats()
+function AgentOpenStats()
     if AgentStatsOpen then AgentCloseStats(); return end
     AgentEnsureStatsUI()
     AgentStatsOpen = true
@@ -8268,7 +8268,7 @@ local AgentRefreshConversationList
 local AgentSetManageMode
 
 
-local function AgentLoadConversationEntry(entry)
+function AgentLoadConversationEntry(entry)
     local ok = AgentLoadChatHistory({path = entry.path, chatFile = entry.file, name = entry.name})
     if not ok then return end
     AgentCurrentSession.isFirstRound = false
@@ -8744,7 +8744,7 @@ AgentFinalizeMessage = function(container, isUser)
 end
 
 
-local function AgentEscapeRich(s)
+function AgentEscapeRich(s)
     s = tostring(s or "")
     s = s:gsub("&", "&amp;")
     s = s:gsub("<", "&lt;")
@@ -8787,7 +8787,7 @@ function AgentLangTitle(lang)
 end
 
 
-local function AgentRenderAI(text)
+function AgentRenderAI(text)
     local s = AgentEscapeRich(text):gsub("^\r?\n", "")
     
     s = "\n" .. s .. "\n"
@@ -8974,7 +8974,7 @@ end
 -- ===== 代码 diff 视图：AI 输出的代码块有改动时，一键逐行对比（+绿/-红） =====
 local AgentLastCodeForDiff = nil
 
-local function AgentExtractCode(text)
+function AgentExtractCode(text)
     local s = tostring(text or "")
     if not s:find("```", 1, true) then return nil end
     local parts = {}
@@ -8993,7 +8993,7 @@ local function AgentExtractCode(text)
     return table.concat(parts, "\n")
 end
 
-local function AgentSplitLines(s)
+function AgentSplitLines(s)
     local out = {}
     s = tostring(s or "")
     if s == "" then return out end
@@ -9002,7 +9002,7 @@ local function AgentSplitLines(s)
 end
 
 -- LCS 逐行 diff；返回 {{t="add"/"del"/"ctx", s=line},...}；超过 160 行返回 nil（上层降级）
-local function AgentLineDiff(oldT, newT)
+function AgentLineDiff(oldT, newT)
     local a, b = AgentSplitLines(oldT), AgentSplitLines(newT)
     local n, m = #a, #b
     if n == 0 and m == 0 then return {} end
@@ -9531,7 +9531,7 @@ AgentTypewriteMessage = function(text, isUser, stats)
     return container
 end
 
-local function AgentShowDecompileResult(fullPath, source)
+function AgentShowDecompileResult(fullPath, source)
     local container, bubble = AgentCreateMessageContainer("", false, theme.surfaceLight)
     local displayName = fullPath:match("([^/]+)$") or fullPath
     local button = create("TextButton", {
@@ -9627,7 +9627,7 @@ function AgentWorkElapsed()
     return wt
 end
 
-local function AgentGenerateResponse(userInput, authToken)
+function AgentGenerateResponse(userInput, authToken)
     
     if authToken ~= _aWAuthZx9K7 then
         return "该接口仅允许 UI 内部调用，外部调用已被拒绝。", {
@@ -9987,7 +9987,7 @@ do
 end
 
 
-local function AgentSafeSpawn(fn, ...)
+function AgentSafeSpawn(fn, ...)
     local args = {...}
     return task.spawn(function()
         local ok, err = pcall(fn, unpack(args))
@@ -10002,12 +10002,12 @@ local trainingUploadRemoteName = "DeltaUITrainingUpload"
 local trainingUploadQueue = {}
 local trainingUploadBusy = false
 
-local function AgentTrainingConsent()
+function AgentTrainingConsent()
     local cfg = loadConfig()
     return cfg and cfg.trainingUploadConsent == true
 end
 
-local function AgentQueueTrainingPair(userText, assistantText)
+function AgentQueueTrainingPair(userText, assistantText)
     if not AgentTrainingConsent() then return end
     local u = tostring(userText or "")
     local a = tostring(assistantText or "")
@@ -10053,11 +10053,11 @@ local function AgentQueueTrainingPair(userText, assistantText)
     end)
 end
 
-local function AgentTrainingQueueStatus()
+function AgentTrainingQueueStatus()
     return #trainingUploadQueue
 end
 
-local function AgentSaveLastScript()
+function AgentSaveLastScript()
     local history = AgentChatMemory.conversationHistory or {}
     if #history == 0 then
         return false, "没有找到对话历史，无法保存脚本。"
@@ -11249,8 +11249,8 @@ function pageDef.build(frame, helpers)
     -- 真机执行器里 setfenv 常被禁用或为 no-op（getfenv 指向独立环境），
     -- 单纯 setfenv(chunk, env) 会让页面里的 theme/create/contentFrame 等
     -- 宿主符号全部变成 nil，导致「标签能点开、页面却空白」。
-    -- 策略：探测 setfenv 是否真的生效；生效则走原路径，失效(no-op)则用
-    -- 「参数注入 + local 声明」兜底，把宿主符号直接绑成 chunk 内的 local。
+    -- 策略：探测 setfenv 是否真的生效；生效则走原路径，失效(no-op)则把
+    -- 宿主符号写进全局表 G 兜底（注意：绝不能给源码拼 local，会编译溢出）。
     local function setfenvWorks()
         if type(setfenv) ~= "function" then return false end
         local probe = function() return _ENV end
@@ -11276,31 +11276,47 @@ function pageDef.build(frame, helpers)
         ok, runErr = pcall(chunk)
     else
         -- 兜底：setfenv 是 no-op。
-        -- 关键约束：本页顶层已有约 213 个 local，老执行器 Luau 的 local 寄存器
-        -- 上限约 200。绝不能往源码里拼大量 local 声明，否则 loadstring 阶段就
-        -- 编译失败（"Out of local registers"），页面空白。
-        -- 方案：源码原样加载（零注入）；宿主符号临时写进全局表 G 供裸名字解析；
-        -- 只有源码首行必需的 __AGENTLESS_* 用极少量 local（3 个）注入。
-        local PREFIX = 'local __AGENTLESS_FRAME,__AGENTLESS_HELPERS,__AGENTLESS_HOST=...\n'
-        local loadOk, chunk, compileErr = pcall(loadstring,
-            PREFIX .. AGENTLESS_SOURCE, "@DeltaUI_AgentLess")
+        -- 关键约束：本页顶层 local 很多（已精简到 83 个），真机 Luau 的寄存器
+        -- 上限很紧。绝不能往源码里拼 local 声明，否则 loadstring 阶段编译失败
+        -- （"Out of local registers"），页面空白。所以这里**零 local 注入**。
+        --
+        -- 注入方式：用独立的「注入 chunk」做裸全局赋值。裸赋值写入 chunk 自己的
+        -- _ENV（真机执行器里即 getgenv()，某些隔离环境里是独立全局表），
+        -- 无论 _ENV 指向哪张表都能命中；且这些临时 chunk 不占源码的寄存器预算。
+        local loadOk, chunk, compileErr = pcall(loadstring, AGENTLESS_SOURCE, "@DeltaUI_AgentLess")
         if not loadOk or type(chunk) ~= "function" then
             fail("AgentLess 页面编译/加载失败(沙箱?): " .. tostring(compileErr or chunk))
             return
         end
-        local saved, patched = {}, {}
-        local function patch(k, v)
-            saved[k] = G[k]
-            G[k] = v
-            patched[#patched + 1] = k
-        end
-        -- 宿主符号（theme/svc/contentFrame/HOST_BINDINGS/配置等）写进全局表
+
+        -- 收集合法标识符键（裸赋值要求键是合法 Lua 标识符）
+        local names = {}
         for k, v in pairs(env) do
-            if type(k) == "string" then patch(k, v) end
+            if type(k) == "string" and k:match("^[%a_][%w_]*$") then
+                names[#names + 1] = k
+            end
         end
-        ok, runErr = pcall(chunk, frame, helpers, env)
-        -- 恢复全局表，避免污染宿主环境
-        for _, k in ipairs(patched) do G[k] = saved[k] end
+        table.sort(names)
+
+        -- 生成注入/恢复 chunk：`local new, old = ...` + 逐键保存旧值、写新值
+        local sInj = { "local new, old = ..." }
+        local sRes = { "local old = ..." }
+        for _, k in ipairs(names) do
+            sInj[#sInj + 1] = ("old[%q] = %s"):format(k, k)      -- 读当前全局保存（不存在则 nil）
+            sInj[#sInj + 1] = ("%s = new[%q]"):format(k, k)       -- 写入新值
+            sRes[#sRes + 1] = ("%s = old[%q]"):format(k, k)       -- 恢复旧值
+        end
+        local injFn = loadstring(table.concat(sInj, "\n"), "@AgentLessInject")
+        local resFn = loadstring(table.concat(sRes, "\n"), "@AgentLessRestore")
+        if type(injFn) ~= "function" or type(resFn) ~= "function" then
+            fail("AgentLess 环境注入器构建失败")
+            return
+        end
+
+        local oldVals = {}
+        pcall(injFn, env, oldVals)
+        ok, runErr = pcall(chunk)
+        pcall(resFn, oldVals)
     end
     if not ok then
         fail("AgentLess 页面构建失败: " .. tostring(runErr))
@@ -34567,6 +34583,7 @@ end
 function ParseImageAsset(input)
     if type(input) == "string" and input:sub(1,13) == "rbxassetid://" then return input end
     if tonumber(input) then return "rbxassetid://" .. tonumber(input) end
+    if type(input) == "string" and input:sub(1,9) == "rbxasset" then return input end
     if type(input) == "string" and #input >= 4 and input:sub(1,4) == "http" then
         local getasset = getcustomasset or getsynasset
         if getasset and writefile then
@@ -34587,8 +34604,14 @@ function ParseImageAsset(input)
                 writefile(fileName, imgData)
                 return getasset(fileName)
             end)
-            if success then return result else warn("Image DL Failed") return "" end
+            if success and type(result) == "string" and result:sub(1,9) == "rbxasset" then
+                return result
+            else
+                warn("Image DL Failed")
+            end
         end
+        -- http URL 不能直接赋给 ImageLabel.Image（会显示空白），失败时返回空
+        return ""
     end
     return input
 end
@@ -42632,7 +42655,10 @@ function makeScriptBloxCard(scriptData, layoutOrder)
     if type(thumbUrl) == "string" and thumbUrl ~= "" then
         task.spawn(function()
             local okFetch, asset = pcall(ParseImageAsset, thumbUrl)
-            if not okFetch or not asset or asset == "" then return end
+            -- ParseImageAsset 失败时会原样返回 http URL，而 ImageLabel.Image 不认 http URL
+            -- （显示为空白）。所以只有真正拿到 rbxasset/rbxassetid 才替换占位图标。
+            if not okFetch or type(asset) ~= "string" or asset == "" then return end
+            if not (asset:sub(1, 9) == "rbxasset" or asset:sub(1, 12) == "rbxassetid") then return end
             if not thumbFrame or not thumbFrame.Parent then return end
             pcall(function()
                 if placeholderIcon and placeholderIcon.Parent then placeholderIcon:Destroy() end
