@@ -11290,9 +11290,12 @@ function pageDef.build(frame, helpers)
         end
 
         -- 收集合法标识符键（裸赋值要求键是合法 Lua 标识符）
+        -- 注意：_G 不能注入！注入会把全局 _G 换成 getGlobalEnv() 表，
+        -- 而 applyGradient 等宿主函数依赖 _G.__DeltaUI_gradients（在原始 _G 上），
+        -- 换掉后 table.insert(_G.__DeltaUI_gradients, g) 直接崩。
         local names = {}
         for k, v in pairs(env) do
-            if type(k) == "string" and k:match("^[%a_][%w_]*$") then
+            if type(k) == "string" and k ~= "_G" and k:match("^[%a_][%w_]*$") then
                 names[#names + 1] = k
             end
         end
@@ -34699,6 +34702,7 @@ function applyGradient(frame, from, to, rotation)
         Rotation = rotation or 45,
     })
     g.Parent = frame
+    _G.__DeltaUI_gradients = _G.__DeltaUI_gradients or {}
     table.insert(_G.__DeltaUI_gradients, g)
     return g
 end
